@@ -314,9 +314,11 @@ public class AutomationEngineService {
         md.append("- 在管租赁项目：**").append(activeProjects).append(" 个**");
         if (operatingExpenseService != null) {
             ExpenseDtos.SummaryResp exp = operatingExpenseService.summary(today.toString().substring(0, 7));
+            ExpenseDtos.AnnualMatrixResp yMat = operatingExpenseService.annualMatrix(today.getYear(), null);
             md.append("\n- 本月运营与分摊费：**¥").append(fmt(exp.getPeriodTotal())).append("**")
                     .append("（关联分摊 ¥").append(fmt(exp.getPeriodRelatedAlloc()))
                     .append(" / 实付 ¥").append(fmt(exp.getPeriodCompanyPaid())).append("）")
+                    .append("；本年累计：**¥").append(fmt(yMat.getGrandTotal())).append("**")
                     .append("；累计关联挂账：**¥").append(fmt(exp.getRelatedPartyBalanceTotal())).append("**");
         }
 
@@ -357,10 +359,16 @@ public class AutomationEngineService {
         md.append("- 未来 ").append(days).append(" 天到期采购月结节点：**").append(upcoming.size()).append(" 笔**");
         int draftExpCnt = 0;
         if (operatingExpenseService != null) {
-            ExpenseDtos.SummaryResp exp = operatingExpenseService.summary(today.toString().substring(0, 7));
+            String thisMonth = today.toString().substring(0, 7);
+            String lastMonth = today.minusMonths(1).toString().substring(0, 7);
+            ExpenseDtos.SummaryResp exp = operatingExpenseService.summary(thisMonth);
+            ExpenseDtos.SummaryResp lastExp = operatingExpenseService.summary(lastMonth);
             draftExpCnt = exp.getDraftCount();
             md.append("\n- 待核对入账的运营/分摊草稿：**").append(draftExpCnt).append(" 笔**")
                     .append("（累计关联往来挂账 ¥").append(fmt(exp.getRelatedPartyBalanceTotal())).append("）");
+            if (lastExp.getPeriodTotal().signum() == 0) {
+                md.append("\n- ⚠️ 上月（").append(lastMonth).append("）运营/关联分摊费用尚未入账，请确认是否漏录");
+            }
         }
         if (!upcoming.isEmpty()) {
             md.append("\n\n**近期采购应付明细：**\n");

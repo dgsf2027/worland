@@ -21,9 +21,11 @@ import top.aole.rent.modules.finance.service.VoucherService;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -172,9 +174,15 @@ public class OperatingExpenseService {
         }
         String category = req.getCategory().trim();
         String bearMode = MODE_COMPANY.equalsIgnoreCase(req.getBearMode()) ? MODE_COMPANY : MODE_RELATED;
-        LocalDate bizDate = req.getBizDate() != null ? req.getBizDate() : LocalDate.now();
-        String period = (req.getPeriod() != null && req.getPeriod().matches("\\d{4}-\\d{2}"))
-                ? req.getPeriod() : bizDate.format(YM);
+        String period;
+        LocalDate bizDate;
+        if (req.getPeriod() != null && req.getPeriod().matches("\\d{4}-\\d{2}")) {
+            period = req.getPeriod();
+            bizDate = alignDateToPeriod(req.getBizDate(), period);
+        } else {
+            bizDate = req.getBizDate() != null ? req.getBizDate() : LocalDate.now();
+            period = bizDate.format(YM);
+        }
         BigDecimal amt = req.getAmount() == null ? ZERO : scale2(req.getAmount());
         boolean confirmNow = Boolean.TRUE.equals(req.getConfirmNow());
         if (amt.signum() < 0 || (confirmNow && amt.signum() <= 0)) {
@@ -232,12 +240,19 @@ public class OperatingExpenseService {
         }
         if (req != null) {
             if (req.getAmount() != null) ex.setAmount(scale2(req.getAmount()));
-            if (req.getBizDate() != null) {
+            if (req.getPeriod() != null && req.getPeriod().matches("\\d{4}-\\d{2}")) {
+                ex.setPeriod(req.getPeriod());
+                ex.setBizDate(alignDateToPeriod(req.getBizDate() != null ? req.getBizDate() : ex.getBizDate(), req.getPeriod()));
+            } else if (req.getBizDate() != null) {
                 ex.setBizDate(req.getBizDate());
                 ex.setPeriod(req.getBizDate().format(YM));
             }
             if (req.getAllocBasis() != null) ex.setAllocBasis(req.getAllocBasis().trim());
             if (req.getRemark() != null) ex.setRemark(req.getRemark().trim());
+        }
+        // 确保凭证过账日期严格落入归属月份 period，杜绝补录历史月份时串账到当前月
+        if (ex.getPeriod() != null && ex.getPeriod().matches("\\d{4}-\\d{2}")) {
+            ex.setBizDate(alignDateToPeriod(ex.getBizDate(), ex.getPeriod()));
         }
         if (ex.getAmount() == null || ex.getAmount().signum() <= 0) {
             throw new BizException(400, "确认入账前请填写大于 0 的实际金额");
@@ -472,6 +487,237 @@ public class OperatingExpenseService {
             }
         }
         return scale2(sum);
+    }
+
+    // ==================== V135 按月四项快录 / 跨月自动均摊 / 年度 1~12 月矩阵 ====================
+
+    /** 选定某归属月份，一次录入 4 类服务费/报销（金额为 0 自动跳过），可选一键全部入经营账。 */
+    @Transactional(rollbackFor = Exception.class)
+    public ExpenseDtos.BatchCreateResult batchCreateForMonth(ExpenseDtos.BatchMonthRequest req) {
+        if (req == null || req.getPeriod() == null || !req.getPeriod().matches("\\d{4}-\\d{2}")) {
+            throw new BizException(400, "归属月份必填，格式 YYYY-MM");
+        }
+        if (req.getItems() == null || req.getItems().isEmpty()) {
+            throw new BizException(400, "请至少填写一项金额大于 0 的费用");
+        }
+        String period = req.getPeriod();
+        String bearMode = MODE_COMPANY.equalsIgnoreCase(req.getBearMode()) ? MODE_COMPANY : MODE_RELATED;
+        String sourceParty = req.getSourceParty() == null || req.getSourceParty().trim().isEmpty()
+                ? (MODE_RELATED.equals(bearMode) ? "老板关联公司" : "本司对公支付")
+                : req.getSourceParty().trim();
+        boolean confirmNow = Boolean.TRUE.equals(req.getConfirmNow());
+
+        ExpenseDtos.BatchCreateResult res = new ExpenseDtos.BatchCreateResult();
+        res.getPeriods().add(period);
+        for (ExpenseDtos.BatchMonthItem item : req.getItems()) {
+            if (item == null || item.getAmount() == null || item.getAmount().signum() <= 0) continue;
+            if (item.getCategory() == null || item.getCategory().trim().isEmpty()) continue;
+            ExpenseDtos.SaveRequest sr = new ExpenseDtos.SaveRequest();
+            sr.setCategory(item.getCategory().trim());
+            sr.setBearMode(bearMode);
+            sr.setSourceParty(sourceParty);
+            sr.setPeriod(period);
+            sr.setBizDate(alignDateToPeriod(null, period));
+            sr.setAmount(scale2(item.getAmount()));
+            sr.setAllocBasis(item.getAllocBasis());
+            sr.setRemark(item.getRemark());
+            sr.setConfirmNow(confirmNow);
+            OperatingExpense saved = save(sr);
+            res.setCreatedCount(res.getCreatedCount() + 1);
+            if ("已入账".equals(saved.getStatus()) || "已结清".equals(saved.getStatus())) {
+                res.setPostedCount(res.getPostedCount() + 1);
+            }
+            res.setTotalAmount(scale2(res.getTotalAmount().add(nz(saved.getAmount()))));
+            res.getExpenseNos().add(saved.getExpenseNo());
+        }
+        if (res.getCreatedCount() == 0) {
+            throw new BizException(400, "未检测到金额大于 0 的费用项");
+        }
+        return res;
+    }
+
+    /** 跨月一次性费用自动按月均摊（如季度/年度顾问费按月拆单入各自归属月份，尾差调平至最后一月）。 */
+    @Transactional(rollbackFor = Exception.class)
+    public ExpenseDtos.BatchCreateResult spreadAcrossMonths(ExpenseDtos.SpreadRequest req) {
+        if (req == null || req.getCategory() == null || req.getCategory().trim().isEmpty()) {
+            throw new BizException(400, "费用分类必填");
+        }
+        if (req.getStartPeriod() == null || !req.getStartPeriod().matches("\\d{4}-\\d{2}")
+                || req.getEndPeriod() == null || !req.getEndPeriod().matches("\\d{4}-\\d{2}")) {
+            throw new BizException(400, "起止月份必填，格式 YYYY-MM");
+        }
+        if (req.getTotalAmount() == null || req.getTotalAmount().signum() <= 0) {
+            throw new BizException(400, "均摊总金额必须大于 0");
+        }
+        YearMonth start = YearMonth.parse(req.getStartPeriod());
+        YearMonth end = YearMonth.parse(req.getEndPeriod());
+        if (end.isBefore(start)) {
+            throw new BizException(400, "结束月份不能早于起始月份");
+        }
+        List<YearMonth> yms = new ArrayList<>();
+        for (YearMonth cur = start; !cur.isAfter(end); cur = cur.plusMonths(1)) {
+            yms.add(cur);
+            if (yms.size() > 36) {
+                throw new BizException(400, "单次跨月均摊最多支持 36 个月");
+            }
+        }
+        int n = yms.size();
+        BigDecimal total = scale2(req.getTotalAmount());
+        BigDecimal perMonth = total.divide(BigDecimal.valueOf(n), 2, RoundingMode.DOWN);
+        BigDecimal lastMonth = total.subtract(perMonth.multiply(BigDecimal.valueOf(n - 1)));
+
+        String bearMode = MODE_COMPANY.equalsIgnoreCase(req.getBearMode()) ? MODE_COMPANY : MODE_RELATED;
+        String sourceParty = req.getSourceParty() == null || req.getSourceParty().trim().isEmpty()
+                ? (MODE_RELATED.equals(bearMode) ? "老板关联公司" : "本司对公支付")
+                : req.getSourceParty().trim();
+        String baseBasis = req.getAllocBasis() == null ? "" : req.getAllocBasis().trim();
+        String spreadNote = "跨月均摊 " + req.getStartPeriod() + "~" + req.getEndPeriod() + " 共" + n + "个月（总额 ¥" + total + "）";
+        String fullBasis = baseBasis.isEmpty() ? spreadNote : baseBasis + " · " + spreadNote;
+
+        ExpenseDtos.BatchCreateResult res = new ExpenseDtos.BatchCreateResult();
+        for (int i = 0; i < n; i++) {
+            YearMonth ym = yms.get(i);
+            String p = ym.toString();
+            BigDecimal mAmt = (i == n - 1) ? scale2(lastMonth) : scale2(perMonth);
+            ExpenseDtos.SaveRequest sr = new ExpenseDtos.SaveRequest();
+            sr.setCategory(req.getCategory().trim());
+            sr.setBearMode(bearMode);
+            sr.setSourceParty(sourceParty);
+            sr.setPeriod(p);
+            sr.setBizDate(ym.atEndOfMonth());
+            sr.setAmount(mAmt);
+            sr.setAllocBasis(fullBasis);
+            sr.setRemark(req.getRemark());
+            sr.setConfirmNow(Boolean.TRUE.equals(req.getConfirmNow()));
+            OperatingExpense saved = save(sr);
+            res.setCreatedCount(res.getCreatedCount() + 1);
+            if ("已入账".equals(saved.getStatus()) || "已结清".equals(saved.getStatus())) {
+                res.setPostedCount(res.getPostedCount() + 1);
+            }
+            res.setTotalAmount(scale2(res.getTotalAmount().add(mAmt)));
+            res.getPeriods().add(p);
+            res.getExpenseNos().add(saved.getExpenseNo());
+        }
+        return res;
+    }
+
+    /** 年度 1~12 月费用横向矩阵 + 按月关联公司挂账明细（一眼看清每月金额与漏录月份）。 */
+    public ExpenseDtos.AnnualMatrixResp annualMatrix(Integer year, String bearModeFilter) {
+        int y = year != null ? year : LocalDate.now().getYear();
+        String yearPrefix = y + "-";
+        ExpenseDtos.AnnualMatrixResp resp = new ExpenseDtos.AnnualMatrixResp();
+        resp.setYear(y);
+        resp.setBearMode(bearModeFilter);
+
+        Map<String, ExpenseDtos.AnnualCategoryRow> rowMap = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : CATEGORY_ACCOUNT.entrySet()) {
+            rowMap.put(e.getKey(), initAnnualRow(e.getKey(), e.getValue(), y));
+        }
+        List<ExpenseDtos.MonthCell> colTotals = init12Months(y);
+
+        List<OperatingExpense> list = expenseMapper.selectList(new LambdaQueryWrapper<OperatingExpense>()
+                .eq(OperatingExpense::getIsDeleted, 0)
+                .ne(OperatingExpense::getStatus, "已作废")
+                .likeRight(OperatingExpense::getPeriod, yearPrefix)
+                .eq(bearModeFilter != null && !bearModeFilter.isEmpty(), OperatingExpense::getBearMode, bearModeFilter));
+
+        Map<String, ExpenseDtos.RelatedMonthRow> relMonthMap = new LinkedHashMap<>();
+        BigDecimal grandTotal = ZERO, grandRelated = ZERO, grandCompany = ZERO;
+
+        for (OperatingExpense ex : list) {
+            if (ex.getPeriod() == null || ex.getPeriod().length() < 7) continue;
+            int m;
+            try { m = Integer.parseInt(ex.getPeriod().substring(5, 7)); } catch (NumberFormatException ignore) { continue; }
+            if (m < 1 || m > 12) continue;
+
+            BigDecimal amt = nz(ex.getAmount());
+            boolean posted = "已入账".equals(ex.getStatus()) || "已结清".equals(ex.getStatus());
+            boolean isRelated = MODE_RELATED.equalsIgnoreCase(ex.getBearMode());
+
+            ExpenseDtos.AnnualCategoryRow row = rowMap.computeIfAbsent(ex.getCategory(),
+                    k -> initAnnualRow(k, resolveAccountCode(k), y));
+            ExpenseDtos.MonthCell cell = row.getMonths().get(m - 1);
+            ExpenseDtos.MonthCell col = colTotals.get(m - 1);
+
+            if ("草稿".equals(ex.getStatus())) {
+                cell.setDraftCount(cell.getDraftCount() + 1);
+                cell.setDraftAmount(scale2(cell.getDraftAmount().add(amt)));
+                col.setDraftCount(col.getDraftCount() + 1);
+                col.setDraftAmount(scale2(col.getDraftAmount().add(amt)));
+            } else if (posted) {
+                cell.setPostedAmount(scale2(cell.getPostedAmount().add(amt)));
+                cell.setItemCount(cell.getItemCount() + 1);
+                col.setPostedAmount(scale2(col.getPostedAmount().add(amt)));
+                col.setItemCount(col.getItemCount() + 1);
+
+                row.setYearTotal(scale2(row.getYearTotal().add(amt)));
+                grandTotal = grandTotal.add(amt);
+                if (isRelated) {
+                    row.setYearRelatedAlloc(scale2(row.getYearRelatedAlloc().add(amt)));
+                    grandRelated = grandRelated.add(amt);
+
+                    String party = (ex.getSourceParty() == null || ex.getSourceParty().trim().isEmpty())
+                            ? "老板关联公司" : ex.getSourceParty().trim();
+                    String rk = ex.getPeriod() + "|" + party;
+                    ExpenseDtos.RelatedMonthRow rm = relMonthMap.computeIfAbsent(rk, k -> {
+                        ExpenseDtos.RelatedMonthRow r = new ExpenseDtos.RelatedMonthRow();
+                        r.setPeriod(ex.getPeriod());
+                        r.setSourceParty(party);
+                        return r;
+                    });
+                    BigDecimal settled = nz(ex.getSettledAmount()).min(amt);
+                    rm.setAllocated(scale2(rm.getAllocated().add(amt)));
+                    rm.setSettled(scale2(rm.getSettled().add(settled)));
+                    rm.setBalance(scale2(rm.getAllocated().subtract(rm.getSettled()).max(ZERO)));
+                    rm.setCount(rm.getCount() + 1);
+                } else {
+                    row.setYearCompanyPaid(scale2(row.getYearCompanyPaid().add(amt)));
+                    grandCompany = grandCompany.add(amt);
+                }
+            }
+        }
+
+        List<ExpenseDtos.RelatedMonthRow> relRows = new ArrayList<>(relMonthMap.values());
+        relRows.sort(Comparator.comparing(ExpenseDtos.RelatedMonthRow::getPeriod).reversed()
+                .thenComparing(ExpenseDtos.RelatedMonthRow::getSourceParty));
+
+        resp.setRows(new ArrayList<>(rowMap.values()));
+        resp.setMonthTotals(colTotals);
+        resp.setGrandTotal(scale2(grandTotal));
+        resp.setGrandRelatedAlloc(scale2(grandRelated));
+        resp.setGrandCompanyPaid(scale2(grandCompany));
+        resp.setGrandBookTaxDiff(scale2(grandRelated));
+        resp.setRelatedByMonth(relRows);
+        return resp;
+    }
+
+    private static ExpenseDtos.AnnualCategoryRow initAnnualRow(String category, String accountCode, int year) {
+        ExpenseDtos.AnnualCategoryRow r = new ExpenseDtos.AnnualCategoryRow();
+        r.setCategory(category);
+        r.setAccountCode(accountCode);
+        r.setMonths(init12Months(year));
+        return r;
+    }
+
+    private static List<ExpenseDtos.MonthCell> init12Months(int year) {
+        List<ExpenseDtos.MonthCell> list = new ArrayList<>(12);
+        for (int m = 1; m <= 12; m++) {
+            ExpenseDtos.MonthCell c = new ExpenseDtos.MonthCell();
+            c.setMonth(m);
+            c.setPeriod(String.format("%04d-%02d", year, m));
+            list.add(c);
+        }
+        return list;
+    }
+
+    /** 若日期为空或不在目标归属月份内，自动对齐至归属月份月末（当月则取今天），确保凭证账期绝对不串月。 */
+    public static LocalDate alignDateToPeriod(LocalDate date, String period) {
+        YearMonth ym = YearMonth.parse(period);
+        if (date != null && YearMonth.from(date).equals(ym)) {
+            return date;
+        }
+        LocalDate today = LocalDate.now();
+        return YearMonth.from(today).equals(ym) ? today : ym.atEndOfMonth();
     }
 
     // ==================== 辅助工具 ====================

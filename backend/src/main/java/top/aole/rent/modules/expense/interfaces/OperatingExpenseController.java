@@ -108,4 +108,26 @@ public class OperatingExpenseController {
     public R<ExpenseDtos.GenerateDraftsResult> generateDrafts(@RequestParam(required = false) String period) {
         return R.ok(service.generateMonthlyDrafts(period));
     }
+
+    @ApiOperation("V135 按月四项费用一键快录（选归属月份一次填完代理记账/IT/律师/报销）")
+    @RequireRole({"老板", "财务"})
+    @PostMapping("/batch-month")
+    public R<ExpenseDtos.BatchCreateResult> batchMonth(@RequestBody ExpenseDtos.BatchMonthRequest req) {
+        return R.ok(service.batchCreateForMonth(req));
+    }
+
+    @ApiOperation("V135 跨月一次性费用自动按月均摊（如季度/年度顾问费按月拆单入对应月份）")
+    @RequireRole({"老板", "财务"})
+    @PostMapping("/spread")
+    public R<ExpenseDtos.BatchCreateResult> spread(@RequestBody ExpenseDtos.SpreadRequest req) {
+        return R.ok(service.spreadAcrossMonths(req));
+    }
+
+    @ApiOperation("V135 年度 1~12 月费用横向矩阵与按月关联挂账明细")
+    @RequireRole({"老板", "财务", "供应链", "销售", "业务"})
+    @GetMapping("/annual-matrix")
+    public R<ExpenseDtos.AnnualMatrixResp> annualMatrix(@RequestParam(required = false) Integer year,
+                                                        @RequestParam(required = false) String bearMode) {
+        return R.ok(service.annualMatrix(year, bearMode));
+    }
 }

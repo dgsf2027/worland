@@ -195,4 +195,50 @@ class OperatingExpenseAndLedgerTest {
         when(templateMapper.selectList(any())).thenReturn(Collections.singletonList(t2));
         assertEquals(0, new BigDecimal("5000.00").compareTo(service.monthlyWaterlineOutflow()));
     }
+
+    @Test
+    void spreadAcrossMonthsBalancesRemainderAndAlignsPeriodStrictly() {
+        // 10000 元跨 3 个月（2026-01~2026-03）：3333.33 + 3333.33 + 3333.34 = 10000.00
+        when(expenseMapper.selectCount(any())).thenReturn(0L);
+        java.util.List<OperatingExpense> inserted = new java.util.ArrayList<>();
+        doAnswer(inv -> {
+            OperatingExpense e = inv.getArgument(0);
+            e.setId((long) (inserted.size() + 1));
+            inserted.add(e);
+            return 1;
+        }).when(expenseMapper).insert(any(OperatingExpense.class));
+
+        ExpenseDtos.SpreadRequest req = new ExpenseDtos.SpreadRequest();
+        req.setCategory("律师费");
+        req.setBearMode("RELATED_ALLOC");
+        req.setSourceParty("老板关联公司");
+        req.setStartPeriod("2026-01");
+        req.setEndPeriod("2026-03");
+        req.setTotalAmount(new BigDecimal("10000.00"));
+        req.setConfirmNow(false);
+
+        ExpenseDtos.BatchCreateResult res = service.spreadAcrossMonths(req);
+        assertEquals(3, res.getCreatedCount());
+        assertEquals(0, new BigDecimal("10000.00").compareTo(res.getTotalAmount()));
+        assertEquals("2026-01", inserted.get(0).getPeriod());
+        assertEquals(LocalDate.of(2026, 1, 31), inserted.get(0).getBizDate());
+        assertEquals(0, new BigDecimal("3333.33").compareTo(inserted.get(0).getAmount()));
+        assertEquals("2026-03", inserted.get(2).getPeriod());
+        assertEquals(0, new BigDecimal("3333.34").compareTo(inserted.get(2).getAmount()));
+
+        // 验证补录历史月份 2026-09 即使传入 2026-11-30，也自动对齐至 2026-09-30 不串月
+        assertEquals(LocalDate.of(2026, 9, 30),
+                OperatingExpenseService.alignDateToPeriod(LocalDate.of(2026, 11, 30), "2026-09"));
+
+        // 年度矩阵聚合验证
+        inserted.get(0).setStatus("已入账");
+        inserted.get(1).setStatus("草稿");
+        when(expenseMapper.selectList(any())).thenReturn(Arrays.asList(inserted.get(0), inserted.get(1)));
+        ExpenseDtos.AnnualMatrixResp mat = service.annualMatrix(2026, null);
+        assertEquals(0, new BigDecimal("3333.33").compareTo(mat.getGrandTotal()));
+        assertEquals(0, new BigDecimal("3333.33").compareTo(mat.getMonthTotals().get(0).getPostedAmount()));
+        assertEquals(1, mat.getMonthTotals().get(1).getDraftCount());
+        assertEquals(1, mat.getRelatedByMonth().size());
+        assertEquals("2026-01", mat.getRelatedByMonth().get(0).getPeriod());
+    }
 }

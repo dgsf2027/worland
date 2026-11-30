@@ -30,10 +30,93 @@ public class ExpenseDtos {
 
     @Data
     public static class ConfirmRequest {
+        private String period;
         private BigDecimal amount;
         private LocalDate bizDate;
         private String allocBasis;
         private String remark;
+    }
+
+    @Data
+    public static class BatchMonthItem {
+        private String category;
+        private BigDecimal amount;
+        private String allocBasis;
+        private String remark;
+    }
+
+    @Data
+    public static class BatchMonthRequest {
+        private String period;          // 归属月份 YYYY-MM（必填）
+        private String bearMode;        // RELATED_ALLOC / COMPANY_PAID
+        private String sourceParty;     // 分摊来源关联公司
+        private Boolean confirmNow;     // 是否全部立即确认入账
+        private List<BatchMonthItem> items = new ArrayList<>();
+    }
+
+    @Data
+    public static class SpreadRequest {
+        private String category;
+        private String bearMode;
+        private String sourceParty;
+        private String startPeriod;     // 起始月份 YYYY-MM
+        private String endPeriod;       // 结束月份 YYYY-MM
+        private BigDecimal totalAmount; // 待均摊总金额
+        private String allocBasis;
+        private String remark;
+        private Boolean confirmNow;     // 是否拆月后立即全部确认入账
+    }
+
+    @Data
+    public static class BatchCreateResult {
+        private int createdCount;
+        private int postedCount;
+        private BigDecimal totalAmount = BigDecimal.ZERO;
+        private List<String> periods = new ArrayList<>();
+        private List<String> expenseNos = new ArrayList<>();
+    }
+
+    @Data
+    public static class MonthCell {
+        private String period;          // YYYY-MM
+        private int month;              // 1~12
+        private BigDecimal postedAmount = BigDecimal.ZERO;
+        private BigDecimal draftAmount = BigDecimal.ZERO;
+        private int draftCount;
+        private int itemCount;
+    }
+
+    @Data
+    public static class AnnualCategoryRow {
+        private String category;
+        private String accountCode;
+        private List<MonthCell> months = new ArrayList<>();
+        private BigDecimal yearTotal = BigDecimal.ZERO;
+        private BigDecimal yearRelatedAlloc = BigDecimal.ZERO;
+        private BigDecimal yearCompanyPaid = BigDecimal.ZERO;
+    }
+
+    @Data
+    public static class RelatedMonthRow {
+        private String period;
+        private String sourceParty;
+        private BigDecimal allocated = BigDecimal.ZERO;
+        private BigDecimal settled = BigDecimal.ZERO;
+        private BigDecimal balance = BigDecimal.ZERO;
+        private int count;
+    }
+
+    @Data
+    public static class AnnualMatrixResp {
+        private int year;
+        private String bearMode;
+        private List<AnnualCategoryRow> rows = new ArrayList<>();
+        private List<MonthCell> monthTotals = new ArrayList<>();
+        private BigDecimal grandTotal = BigDecimal.ZERO;
+        private BigDecimal grandRelatedAlloc = BigDecimal.ZERO;
+        private BigDecimal grandCompanyPaid = BigDecimal.ZERO;
+        private BigDecimal grandBookTaxDiff = BigDecimal.ZERO;
+        private List<RelatedMonthRow> relatedByMonth = new ArrayList<>();
     }
 
     @Data

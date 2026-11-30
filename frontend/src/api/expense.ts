@@ -121,6 +121,53 @@ export function saveExpenseTemplate(body: Record<string, any>): Promise<ExpenseT
   return request.post('/rent/expenses/templates', body)
 }
 
+export interface MonthCell {
+  period: string
+  month: number
+  postedAmount: number
+  draftAmount: number
+  draftCount: number
+  itemCount: number
+}
+
+export interface AnnualCategoryRow {
+  category: string
+  accountCode: string
+  months: MonthCell[]
+  yearTotal: number
+  yearRelatedAlloc: number
+  yearCompanyPaid: number
+}
+
+export interface RelatedMonthRow {
+  period: string
+  sourceParty: string
+  allocated: number
+  settled: number
+  balance: number
+  count: number
+}
+
+export interface AnnualMatrixResp {
+  year: number
+  bearMode?: string
+  rows: AnnualCategoryRow[]
+  monthTotals: MonthCell[]
+  grandTotal: number
+  grandRelatedAlloc: number
+  grandCompanyPaid: number
+  grandBookTaxDiff: number
+  relatedByMonth: RelatedMonthRow[]
+}
+
+export interface BatchCreateResult {
+  createdCount: number
+  postedCount: number
+  totalAmount: number
+  periods: string[]
+  expenseNos: string[]
+}
+
 export function generateMonthlyExpenseDrafts(period?: string): Promise<{
   period: string
   createdCount: number
@@ -128,4 +175,18 @@ export function generateMonthlyExpenseDrafts(period?: string): Promise<{
   createdNos: string[]
 }> {
   return request.post('/rent/expenses/generate-drafts', null, { params: period ? { period } : undefined })
+}
+
+export function batchCreateMonthExpenses(body: Record<string, any>): Promise<BatchCreateResult> {
+  return request.post('/rent/expenses/batch-month', body)
+}
+
+export function spreadExpensesAcrossMonths(body: Record<string, any>): Promise<BatchCreateResult> {
+  return request.post('/rent/expenses/spread', body)
+}
+
+export function fetchAnnualExpenseMatrix(year?: number, bearMode?: string): Promise<AnnualMatrixResp> {
+  return request.get('/rent/expenses/annual-matrix', {
+    params: { ...(year ? { year } : {}), ...(bearMode ? { bearMode } : {}) },
+  })
 }

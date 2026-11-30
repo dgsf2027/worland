@@ -2,9 +2,11 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  batchCreateMonthExpenses,
   confirmExpense,
   createRelatedSettlement,
   deleteExpenseDraft,
+  fetchAnnualExpenseMatrix,
   fetchExpenses,
   fetchExpenseSummary,
   fetchExpenseTemplates,
@@ -12,45 +14,62 @@ import {
   generateMonthlyExpenseDrafts,
   saveExpense,
   saveExpenseTemplate,
+  spreadExpensesAcrossMonths,
   voidExpense,
+  type AnnualMatrixResp,
   type ExpenseSummary,
   type ExpenseTemplate,
+  type MonthCell,
   type OperatingExpense,
   type RelatedSettlement,
 } from '@/api/expense'
 import { sessionRole } from '@/utils/session'
 
 const canManage = computed(() => ['老板', '财务'].includes(sessionRole.value || ''))
-const activeTab = ref('list')
+const activeTab = ref('matrix')
 const loading = ref(false)
-const currentPeriod = ref(new Date().toISOString().slice(0, 7))
+const nowYm = new Date().toISOString().slice(0, 7)
+const selectedYear = ref(new Date().getFullYear())
+const matrixBearMode = ref('')
+const currentPeriod = ref(nowYm)
 const filterCategory = ref('')
 const filterBearMode = ref('')
 const filterStatus = ref('')
 
+const matrix = ref<AnnualMatrixResp | null>(null)
 const expenses = ref<OperatingExpense[]>([])
 const summary = ref<ExpenseSummary | null>(null)
 const settlements = ref<RelatedSettlement[]>([])
 const templates = ref<ExpenseTemplate[]>([])
 
 const CATEGORIES = ['财务代理记账费', 'IT技术咨询费', '律师费', '人员报销', '其他运营费']
+const CORE_4 = ['财务代理记账费', 'IT技术咨询费', '律师费', '人员报销']
+const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+const YEAR_OPTIONS = [new Date().getFullYear() - 1, new Date().getFullYear(), new Date().getFullYear() + 1]
 
 function fmtMoney(v?: number | null) {
   if (v == null) return '¥0.00'
   return '¥' + Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
-
+function fmtShort(v?: number | null) {
+  if (!v) return ''
+  return Math.abs(v) >= 10000 ? (v / 10000).toFixed(2) + '万' : Number(v).toLocaleString('zh-CN', { maximumFractionDigits: 0 })
+}
 function statusTag(s: string) {
   if (s === '已结清') return 'success'
   if (s === '已入账') return 'primary'
   if (s === '草稿') return 'warning'
   return 'info'
 }
+function isPastOrCurrent(period: string) {
+  return period <= nowYm
+}
 
 async function loadAll() {
   loading.value = true
   try {
-    const [listRes, sumRes, stlRes, tplRes] = await Promise.all([
+    const [matRes, listRes, sumRes, stlRes, tplRes] = await Promise.all([
+      fetchAnnualExpenseMatrix(selectedYear.value, matrixBearMode.value || undefined),
       fetchExpenses({
         period: currentPeriod.value || undefined,
         category: filterCategory.value || undefined,
@@ -61,6 +80,7 @@ async function loadAll() {
       canManage.value ? fetchRelatedSettlements() : Promise.resolve([]),
       canManage.value ? fetchExpenseTemplates() : Promise.resolve([]),
     ])
+    matrix.value = matRes
     expenses.value = listRes
     summary.value = sumRes
     settlements.value = stlRes
@@ -70,11 +90,153 @@ async function loadAll() {
   }
 }
 
-// ---- 新增/编辑费用单 ----
+// 点击矩阵格子：有数据跳分月明细，空月直接打开该月四项快录
+function onCellClick(cell: MonthCell) {
+  if (cell.postedAmount > 0 || cell.draftCount > 0) {
+    currentPeriod.value = cell.period
+    activeTab.value = 'list'
+    loadAll()
+  } else if (canManage.value) {
+    openBatchMonth(cell.period)
+  }
+}
+
+// 导出年度 1~12 月费用矩阵 CSV
+function exportAnnualCsv() {
+  if (!matrix.value) return
+  const headers = ['费用分类', '会计科目', ...MONTHS.map((m) => `${matrix.value!.year}-${String(m).padStart(2, '0')}`), '全年合计', '其中关联分摊', '其中本司实付']
+  const lines = [headers.join(',')]
+  for (const r of matrix.value.rows) {
+    lines.push([
+      r.category,
+      r.accountCode,
+      ...r.months.map((c) => Number(c.postedAmount || 0).toFixed(2)),
+      Number(r.yearTotal || 0).toFixed(2),
+      Number(r.yearRelatedAlloc || 0).toFixed(2),
+      Number(r.yearCompanyPaid || 0).toFixed(2),
+    ].join(','))
+  }
+  lines.push([
+    '月度合计',
+    '',
+    ...matrix.value.monthTotals.map((c) => Number(c.postedAmount || 0).toFixed(2)),
+    Number(matrix.value.grandTotal || 0).toFixed(2),
+    Number(matrix.value.grandRelatedAlloc || 0).toFixed(2),
+    Number(matrix.value.grandCompanyPaid || 0).toFixed(2),
+  ].join(','))
+  const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `曜石运营与分摊费用-${matrix.value.year}年度按月汇总.csv`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 10000)
+}
+
+// ---- ⚡ 某月四项费用一键快录 ----
+const batchDlg = ref(false)
+const batchSaving = ref(false)
+const batchForm = reactive({
+  period: nowYm,
+  bearMode: 'RELATED_ALLOC',
+  sourceParty: '老板关联公司',
+  confirmNow: true,
+  items: CORE_4.map((c) => ({ category: c, amount: undefined as number | undefined, allocBasis: '' })),
+})
+function openBatchMonth(period?: string) {
+  batchForm.period = period || currentPeriod.value || nowYm
+  batchForm.bearMode = 'RELATED_ALLOC'
+  batchForm.sourceParty = '老板关联公司'
+  batchForm.confirmNow = true
+  batchForm.items = CORE_4.map((c) => ({ category: c, amount: undefined, allocBasis: '' }))
+  batchDlg.value = true
+}
+async function submitBatchMonth() {
+  if (!batchForm.period) { ElMessage.warning('请选择归属月份'); return }
+  const validItems = batchForm.items.filter((i) => i.amount && i.amount > 0)
+  if (!validItems.length) { ElMessage.warning('请至少填写一项大于 0 的金额'); return }
+  batchSaving.value = true
+  try {
+    const res = await batchCreateMonthExpenses({
+      period: batchForm.period,
+      bearMode: batchForm.bearMode,
+      sourceParty: batchForm.sourceParty,
+      confirmNow: batchForm.confirmNow,
+      items: validItems,
+    })
+    batchDlg.value = false
+    ElMessage.success(`${batchForm.period} 已录入 ${res.createdCount} 项（已入账 ${res.postedCount} 项），合计 ${fmtMoney(res.totalAmount)}`)
+    currentPeriod.value = batchForm.period
+    selectedYear.value = Number(batchForm.period.slice(0, 4))
+    await loadAll()
+  } finally {
+    batchSaving.value = false
+  }
+}
+
+// ---- 📆 跨月费用自动按月均摊 ----
+const spreadDlg = ref(false)
+const spreadSaving = ref(false)
+const spreadForm = reactive({
+  category: '律师费',
+  bearMode: 'RELATED_ALLOC',
+  sourceParty: '老板关联公司',
+  startPeriod: `${new Date().getFullYear()}-01`,
+  endPeriod: `${new Date().getFullYear()}-12`,
+  totalAmount: undefined as number | undefined,
+  allocBasis: '',
+  remark: '',
+  confirmNow: false,
+})
+const spreadPreview = computed(() => {
+  if (!spreadForm.startPeriod || !spreadForm.endPeriod || !spreadForm.totalAmount || spreadForm.totalAmount <= 0) return ''
+  const [sy, sm] = spreadForm.startPeriod.split('-').map(Number)
+  const [ey, em] = spreadForm.endPeriod.split('-').map(Number)
+  const months = (ey - sy) * 12 + (em - sm) + 1
+  if (months <= 0 || months > 36) return '起止月份无效（最多 36 个月）'
+  const per = (spreadForm.totalAmount / months).toFixed(2)
+  return `将自动拆分为 ${months} 条按月费用单（每月约 ¥${per}，尾差自动调平到 ${spreadForm.endPeriod}）`
+})
+function openSpreadDlg() {
+  const y = selectedYear.value
+  Object.assign(spreadForm, {
+    category: '律师费',
+    bearMode: 'RELATED_ALLOC',
+    sourceParty: '老板关联公司',
+    startPeriod: `${y}-01`,
+    endPeriod: `${y}-12`,
+    totalAmount: undefined,
+    allocBasis: '',
+    remark: '',
+    confirmNow: false,
+  })
+  spreadDlg.value = true
+}
+async function submitSpread() {
+  if (!spreadForm.startPeriod || !spreadForm.endPeriod || !spreadForm.totalAmount || spreadForm.totalAmount <= 0) {
+    ElMessage.warning('请完整填写起止月份与均摊总金额')
+    return
+  }
+  spreadSaving.value = true
+  try {
+    const res = await spreadExpensesAcrossMonths(spreadForm)
+    spreadDlg.value = false
+    ElMessage.success(`跨月均摊完成：已拆分为 ${res.createdCount} 个月（入账 ${res.postedCount} 个月），总额 ${fmtMoney(res.totalAmount)}`)
+    selectedYear.value = Number(spreadForm.startPeriod.slice(0, 4))
+    await loadAll()
+  } finally {
+    spreadSaving.value = false
+  }
+}
+
+// ---- 单笔新增/编辑费用单（显式区分归属月份） ----
 const expDlg = ref(false)
 const expSaving = ref(false)
 const expForm = reactive<Record<string, any>>({
   id: undefined,
+  period: nowYm,
   category: '财务代理记账费',
   bearMode: 'RELATED_ALLOC',
   sourceParty: '老板关联公司',
@@ -85,14 +247,15 @@ const expForm = reactive<Record<string, any>>({
   remark: '',
   confirmNow: true,
 })
-
 function openCreateExpense() {
+  const p = currentPeriod.value || nowYm
   Object.assign(expForm, {
     id: undefined,
+    period: p,
     category: '财务代理记账费',
     bearMode: 'RELATED_ALLOC',
     sourceParty: '老板关联公司',
-    bizDate: new Date().toISOString().slice(0, 10),
+    bizDate: p === nowYm ? new Date().toISOString().slice(0, 10) : `${p}-25`,
     amount: undefined,
     allocBasis: '',
     invoiceNo: '',
@@ -101,10 +264,10 @@ function openCreateExpense() {
   })
   expDlg.value = true
 }
-
 function openEditDraft(row: OperatingExpense) {
   Object.assign(expForm, {
     id: row.id,
+    period: row.period,
     category: row.category,
     bearMode: row.bearMode,
     sourceParty: row.sourceParty,
@@ -117,10 +280,9 @@ function openEditDraft(row: OperatingExpense) {
   })
   expDlg.value = true
 }
-
 async function submitExpense() {
-  if (!expForm.category) {
-    ElMessage.warning('请选择费用分类')
+  if (!expForm.period || !expForm.category) {
+    ElMessage.warning('归属月份与费用分类必填')
     return
   }
   if (expForm.confirmNow && (!expForm.amount || expForm.amount <= 0)) {
@@ -135,56 +297,56 @@ async function submitExpense() {
       hasInvoice: !!expForm.invoiceNo?.trim(),
     })
     expDlg.value = false
-    ElMessage.success(expForm.confirmNow ? '已入账并自动生成凭证' : '草稿已保存')
+    ElMessage.success(expForm.confirmNow ? `已入账至 ${expForm.period} 经营账` : '草稿已保存')
+    currentPeriod.value = expForm.period
+    selectedYear.value = Number(expForm.period.slice(0, 4))
     await loadAll()
   } finally {
     expSaving.value = false
   }
 }
 
-// ---- 草稿确认入账 ----
+// ---- 草稿核对确认入账 ----
 const confirmDlg = ref(false)
 const confirmSaving = ref(false)
 const confirmForm = reactive({
   id: 0,
   expenseNo: '',
+  period: nowYm,
   category: '',
   bearMode: 'RELATED_ALLOC',
   amount: 0,
-  bizDate: '',
   allocBasis: '',
   remark: '',
 })
-
 function openConfirmDraft(row: OperatingExpense) {
   Object.assign(confirmForm, {
     id: row.id,
     expenseNo: row.expenseNo,
+    period: row.period,
     category: row.category,
     bearMode: row.bearMode,
     amount: row.amount || 0,
-    bizDate: row.bizDate,
     allocBasis: row.allocBasis || '',
     remark: row.remark || '',
   })
   confirmDlg.value = true
 }
-
 async function submitConfirmDraft() {
   if (!confirmForm.amount || confirmForm.amount <= 0) {
-    ElMessage.warning('请填写大于 0 的实际分摊/费用金额')
+    ElMessage.warning('请填写大于 0 的实际金额')
     return
   }
   confirmSaving.value = true
   try {
     await confirmExpense(confirmForm.id, {
+      period: confirmForm.period,
       amount: confirmForm.amount,
-      bizDate: confirmForm.bizDate,
       allocBasis: confirmForm.allocBasis,
       remark: confirmForm.remark,
     })
     confirmDlg.value = false
-    ElMessage.success('已确认入账（关联分摊仅入 ops 经营账，税务账已隔离）')
+    ElMessage.success(`已确认入账至 ${confirmForm.period}（关联分摊仅入 ops 经营账，税务账已隔离）`)
     await loadAll()
   } finally {
     confirmSaving.value = false
@@ -193,22 +355,20 @@ async function submitConfirmDraft() {
 
 async function handleVoid(row: OperatingExpense) {
   const { value } = await ElMessageBox.prompt(
-    `确认作废「${row.expenseNo} · ${row.category} ${fmtMoney(row.amount)}」？已入账单据将自动生成红冲凭证并同步回退月报与关联往来余额。`,
+    `确认作废「${row.expenseNo} · ${row.period} ${row.category} ${fmtMoney(row.amount)}」？已入账单据将自动红冲凭证并同步回退该月利润表与关联往来余额。`,
     '作废红冲',
-    { inputPlaceholder: '作废原因（如：金额录入有误）', confirmButtonText: '确认作废红冲' },
+    { inputPlaceholder: '作废原因', confirmButtonText: '确认作废红冲' },
   )
   await voidExpense(row.id, value || '手工红冲作废')
   ElMessage.success('已作废并红冲凭证')
   await loadAll()
 }
-
 async function handleDelete(row: OperatingExpense) {
   await ElMessageBox.confirm(`确认删除「${row.expenseNo}」？`, '删除草稿', { type: 'warning' })
   await deleteExpenseDraft(row.id)
   ElMessage.success('已删除')
   await loadAll()
 }
-
 const generating = ref(false)
 async function handleGenerateDrafts() {
   generating.value = true
@@ -221,7 +381,7 @@ async function handleGenerateDrafts() {
   }
 }
 
-// ---- 关联公司往来清账 / 分红抵扣 ----
+// ---- 关联公司往来清账 ----
 const settleDlg = ref(false)
 const settleSaving = ref(false)
 const settleForm = reactive({
@@ -231,7 +391,6 @@ const settleForm = reactive({
   settleMethod: '股东分红抵扣',
   remark: '',
 })
-
 function openSettle(party?: string, balance?: number) {
   Object.assign(settleForm, {
     sourceParty: party || '老板关联公司',
@@ -242,7 +401,6 @@ function openSettle(party?: string, balance?: number) {
   })
   settleDlg.value = true
 }
-
 async function submitSettle() {
   if (!settleForm.amount || settleForm.amount <= 0) {
     ElMessage.warning('请输入大于 0 的清账/抵扣金额')
@@ -259,58 +417,28 @@ async function submitSettle() {
   }
 }
 
-// ---- 月度分摊模板编辑 ----
+// ---- 月度模板编辑 ----
 const tplDlg = ref(false)
 const tplSaving = ref(false)
 const tplForm = reactive<Record<string, any>>({
-  id: undefined,
-  name: '',
-  category: '财务代理记账费',
-  bearMode: 'RELATED_ALLOC',
-  sourceParty: '老板关联公司',
-  defaultAmount: 0,
-  allocBasis: '',
-  dayOfMonth: 25,
-  includeInWaterline: false,
-  enabled: true,
+  id: undefined, name: '', category: '财务代理记账费', bearMode: 'RELATED_ALLOC',
+  sourceParty: '老板关联公司', defaultAmount: 0, allocBasis: '', dayOfMonth: 25,
+  includeInWaterline: false, enabled: true,
 })
-
 function openEditTemplate(t?: ExpenseTemplate) {
-  if (t) {
-    Object.assign(tplForm, {
-      id: t.id,
-      name: t.name,
-      category: t.category,
-      bearMode: t.bearMode,
-      sourceParty: t.sourceParty,
-      defaultAmount: t.defaultAmount,
-      allocBasis: t.allocBasis || '',
-      dayOfMonth: t.dayOfMonth,
-      includeInWaterline: t.includeInWaterline === 1,
-      enabled: t.enabled === 1,
-    })
-  } else {
-    Object.assign(tplForm, {
-      id: undefined,
-      name: '',
-      category: '财务代理记账费',
-      bearMode: 'RELATED_ALLOC',
-      sourceParty: '老板关联公司',
-      defaultAmount: 0,
-      allocBasis: '',
-      dayOfMonth: 25,
-      includeInWaterline: false,
-      enabled: true,
-    })
-  }
+  Object.assign(tplForm, t ? {
+    id: t.id, name: t.name, category: t.category, bearMode: t.bearMode,
+    sourceParty: t.sourceParty, defaultAmount: t.defaultAmount, allocBasis: t.allocBasis || '',
+    dayOfMonth: t.dayOfMonth, includeInWaterline: t.includeInWaterline === 1, enabled: t.enabled === 1,
+  } : {
+    id: undefined, name: '', category: '财务代理记账费', bearMode: 'RELATED_ALLOC',
+    sourceParty: '老板关联公司', defaultAmount: 0, allocBasis: '', dayOfMonth: 25,
+    includeInWaterline: false, enabled: true,
+  })
   tplDlg.value = true
 }
-
 async function submitTemplate() {
-  if (!tplForm.name?.trim()) {
-    ElMessage.warning('模板名称必填')
-    return
-  }
+  if (!tplForm.name?.trim()) { ElMessage.warning('模板名称必填'); return }
   tplSaving.value = true
   try {
     await saveExpenseTemplate(tplForm)
@@ -331,43 +459,105 @@ onMounted(loadAll)
       type="info"
       :closable="false"
       style="margin-bottom: 12px"
-      title="双账严格隔离：老板关联公司分摊（财务代理记账 / IT技术咨询 / 律师费 / 人员报销）免票免合同、仅入经营账(ops)挂 2241 关联往来，绝不污染税务报税账(tax)，也不虚扣对公银行余额，自动联动月度利润表、GP/LP分红与企微晨报。"
+      title="按归属月份严格分账 · 双账隔离：关联公司分摊（代理记账/IT咨询/律师费/人员报销）免票免合同、按归属月份入经营账(ops)挂 2241 往来，绝不串月也不染税务账(tax)；支持「某月四项一键快录」与「跨月自动均摊」。"
     />
 
-    <!-- KPI 总览条 -->
-    <div class="kpi-grid" v-if="summary">
+    <!-- KPI 总览条（当年 + 当月 + 2241 关联余额） -->
+    <div class="kpi-grid" v-if="matrix && summary">
       <div class="kpi-card">
-        <div class="kpi-label">{{ summary.period }} 经营账运营费用</div>
+        <div class="kpi-label">{{ matrix.year }} 全年累计运营与分摊费</div>
+        <div class="kpi-val">{{ fmtMoney(matrix.grandTotal) }}</div>
+        <div class="kpi-sub">关联分摊 {{ fmtMoney(matrix.grandRelatedAlloc) }} · 本司实付 {{ fmtMoney(matrix.grandCompanyPaid) }}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">{{ summary.period }} 当月已入账（ops）</div>
         <div class="kpi-val">{{ fmtMoney(summary.periodTotal) }}</div>
-        <div class="kpi-sub">自动扣减月度经营利润与可分配净利</div>
+        <div class="kpi-sub">待核对草稿：{{ summary.draftCount }} 笔（{{ fmtMoney(summary.draftAmount) }}）</div>
       </div>
       <div class="kpi-card gold">
-        <div class="kpi-label">其中：关联公司分摊（免票·仅ops）</div>
-        <div class="kpi-val">{{ fmtMoney(summary.periodRelatedAlloc) }}</div>
-        <div class="kpi-sub">本期税会差异（税务账隔离）：{{ fmtMoney(summary.periodBookTaxDiff) }}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">其中：本司对公实付（ops+tax）</div>
-        <div class="kpi-val">{{ fmtMoney(summary.periodCompanyPaid) }}</div>
-        <div class="kpi-sub">待核对草稿：{{ summary.draftCount }} 笔（{{ fmtMoney(summary.draftAmount) }}）</div>
+        <div class="kpi-label">{{ matrix.year }} 全年税会差异（仅ops免税账）</div>
+        <div class="kpi-val">{{ fmtMoney(matrix.grandBookTaxDiff) }}</div>
+        <div class="kpi-sub">经营账按月扣净利，税务报税账 0 污染</div>
       </div>
       <div class="kpi-card warn">
         <div class="kpi-label">累计关联分摊往来余额（2241）</div>
         <div class="kpi-val">{{ fmtMoney(summary.relatedPartyBalanceTotal) }}</div>
-        <div class="kpi-sub">挂账不扣对公银行余额，支持后期清账/抵扣分红</div>
+        <div class="kpi-sub">按月清晰挂账，支持后期分红抵扣或清账</div>
       </div>
     </div>
 
     <el-tabs v-model="activeTab" type="border-card">
-      <!-- Tab 1: 费用与关联分摊台账 -->
-      <el-tab-pane label="📋 费用与关联分摊台账" name="list">
+      <!-- Tab 1: 📊 年度按月矩阵（1~12月） -->
+      <el-tab-pane label="📊 年度按月矩阵（1~12月）" name="matrix">
+        <div class="bar">
+          <div class="bar-left">
+            <el-select v-model="selectedYear" size="small" style="width: 105px" @change="loadAll">
+              <el-option v-for="y in YEAR_OPTIONS" :key="y" :label="`${y} 年`" :value="y" />
+            </el-select>
+            <el-select v-model="matrixBearMode" clearable placeholder="全部口径" size="small" style="width: 155px" @change="loadAll">
+              <el-option label="关联分摊(无票·仅ops)" value="RELATED_ALLOC" />
+              <el-option label="本司对公实付(双账)" value="COMPANY_PAID" />
+            </el-select>
+            <span class="sub">点击任意月份格子可直接查看当月明细或一键补录</span>
+          </div>
+          <div class="bar-right">
+            <el-button v-if="canManage" size="small" type="primary" @click="openBatchMonth()">⚡ 某月四项一键快录</el-button>
+            <el-button v-if="canManage" size="small" type="warning" plain @click="openSpreadDlg">📆 跨月费用自动均摊</el-button>
+            <el-button size="small" @click="exportAnnualCsv">⬇ 导出年度按月 CSV</el-button>
+          </div>
+        </div>
+
+        <el-table v-if="matrix" :data="matrix.rows" border size="small" class="matrix-tbl">
+          <el-table-column prop="category" label="费用分类" width="135" fixed="left">
+            <template #default="{ row }">
+              <div style="font-weight: 600">{{ row.category }}</div>
+              <div class="sub">{{ row.accountCode }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column v-for="(m, idx) in MONTHS" :key="m" :label="`${m}月`" min-width="82" align="right">
+            <template #default="{ row }">
+              <div class="cell-btn" @click="onCellClick(row.months[idx])">
+                <span v-if="row.months[idx].postedAmount > 0" class="cell-amt">{{ fmtShort(row.months[idx].postedAmount) }}</span>
+                <el-tag v-else-if="row.months[idx].draftCount > 0" size="small" type="warning" effect="plain">草稿</el-tag>
+                <span v-else-if="isPastOrCurrent(row.months[idx].period)" class="cell-miss">未录</span>
+                <span v-else class="cell-future">—</span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="全年合计" width="110" align="right" fixed="right">
+            <template #default="{ row }"><b>{{ fmtMoney(row.yearTotal) }}</b></template>
+          </el-table-column>
+        </el-table>
+
+        <!-- 月度合计汇总条 -->
+        <div class="month-total-strip" v-if="matrix">
+          <div class="mt-head">月度合计（点击月份可跳明细）：</div>
+          <div class="mt-items">
+            <button
+              v-for="c in matrix.monthTotals"
+              :key="c.period"
+              type="button"
+              class="mt-chip"
+              :class="{ active: c.period === currentPeriod, has: c.postedAmount > 0 }"
+              @click="onCellClick(c)"
+            >
+              <span>{{ c.month }}月</span>
+              <b>{{ c.postedAmount > 0 ? fmtShort(c.postedAmount) : (c.draftCount > 0 ? '草稿' : '0') }}</b>
+            </button>
+          </div>
+        </div>
+      </el-tab-pane>
+
+      <!-- Tab 2: 📋 分月明细台账 -->
+      <el-tab-pane label="📋 分月明细台账" name="list">
         <div class="bar">
           <div class="bar-left">
             <el-date-picker
               v-model="currentPeriod"
               type="month"
               value-format="YYYY-MM"
-              placeholder="全部账期"
+              clearable
+              placeholder="全部月份"
               size="small"
               style="width: 130px"
               @change="loadAll"
@@ -387,23 +577,24 @@ onMounted(loadAll)
             </el-select>
           </div>
           <div class="bar-right">
+            <el-button v-if="canManage" size="small" type="primary" plain @click="openBatchMonth()">⚡ 某月四项快录</el-button>
             <el-button v-if="canManage" size="small" type="warning" plain :loading="generating" @click="handleGenerateDrafts">
-              ⚡ 一键生成本月分摊草稿
+              按模板出当月草稿
             </el-button>
-            <el-button size="small" type="primary" @click="openCreateExpense">+ 登记费用 / 关联分摊</el-button>
+            <el-button size="small" type="primary" @click="openCreateExpense">+ 单笔登记</el-button>
           </div>
         </div>
 
         <el-table :data="expenses" border stripe size="small">
-          <el-table-column prop="expenseNo" label="费用单号" width="145" />
-          <el-table-column prop="period" label="账期" width="85" />
-          <el-table-column label="费用分类 / 科目" width="165">
+          <el-table-column prop="period" label="归属月份" width="90" sortable />
+          <el-table-column prop="expenseNo" label="费用单号" width="140" />
+          <el-table-column label="费用分类 / 科目" width="155">
             <template #default="{ row }">
               <div style="font-weight: 600">{{ row.category }}</div>
               <div class="sub">{{ row.accountCode }}</div>
             </template>
           </el-table-column>
-          <el-table-column label="入账口径（双账隔离）" width="175">
+          <el-table-column label="入账口径（双账隔离）" width="170">
             <template #default="{ row }">
               <el-tag size="small" :type="row.bearMode === 'RELATED_ALLOC' ? 'warning' : 'success'" effect="plain">
                 {{ row.bearMode === 'RELATED_ALLOC' ? '关联分摊·仅ops免税账' : '本司对公实付·双账' }}
@@ -411,7 +602,7 @@ onMounted(loadAll)
               <div class="sub">{{ row.sourceParty }}</div>
             </template>
           </el-table-column>
-          <el-table-column label="金额 / 已清" width="135" align="right">
+          <el-table-column label="金额 / 已清" width="130" align="right">
             <template #default="{ row }">
               <div style="font-weight: 600">{{ fmtMoney(row.amount) }}</div>
               <div class="sub" v-if="row.bearMode === 'RELATED_ALLOC' && row.status !== '草稿'">
@@ -419,7 +610,7 @@ onMounted(loadAll)
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="分摊依据 / 备注" min-width="210" show-overflow-tooltip>
+          <el-table-column label="分摊依据 / 备注" min-width="200" show-overflow-tooltip>
             <template #default="{ row }">
               <div>{{ row.allocBasis || '—' }}</div>
               <div class="sub" v-if="row.remark">{{ row.remark }}</div>
@@ -433,7 +624,7 @@ onMounted(loadAll)
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="175" fixed="right" v-if="canManage">
+          <el-table-column label="操作" width="165" fixed="right" v-if="canManage">
             <template #default="{ row }">
               <template v-if="row.status === '草稿'">
                 <el-button link type="success" size="small" @click="openConfirmDraft(row)">确认入账</el-button>
@@ -451,56 +642,56 @@ onMounted(loadAll)
         </el-table>
       </el-tab-pane>
 
-      <!-- Tab 2: 关联公司往来台账（2241） -->
+      <!-- Tab 3: 🤝 关联公司往来台账（2241 · 含按月明细） -->
       <el-tab-pane label="🤝 关联公司往来台账（2241）" name="related" v-if="canManage">
         <div class="bar">
-          <b>应付关联公司分摊往来汇总（科目 2241 · 按 FIFO 自动冲减已挂账分摊单）</b>
+          <b>应付关联公司分摊往来汇总（科目 2241 · FIFO 自动冲减）</b>
           <el-button size="small" type="primary" @click="openSettle()">+ 登记清账 / 分红抵扣</el-button>
         </div>
-        <el-table :data="summary?.relatedBalances || []" border size="small" style="margin-bottom: 18px">
+        <el-table :data="summary?.relatedBalances || []" border size="small" style="margin-bottom: 16px">
           <el-table-column prop="sourceParty" label="关联公司名称" min-width="180" />
-          <el-table-column label="累计分摊挂账" width="140" align="right">
-            <template #default="{ row }">{{ fmtMoney(row.totalAllocated) }}</template>
-          </el-table-column>
-          <el-table-column label="累计已清账/抵扣" width="145" align="right">
-            <template #default="{ row }">{{ fmtMoney(row.totalSettled) }}</template>
-          </el-table-column>
+          <el-table-column label="累计分摊挂账" width="140" align="right"><template #default="{ row }">{{ fmtMoney(row.totalAllocated) }}</template></el-table-column>
+          <el-table-column label="累计已清账/抵扣" width="145" align="right"><template #default="{ row }">{{ fmtMoney(row.totalSettled) }}</template></el-table-column>
           <el-table-column label="当前未结往来余额" width="155" align="right">
-            <template #default="{ row }">
-              <b :style="{ color: row.balance > 0 ? '#b45309' : '#16a34a' }">{{ fmtMoney(row.balance) }}</b>
-            </template>
+            <template #default="{ row }"><b :style="{ color: row.balance > 0 ? '#b45309' : '#16a34a' }">{{ fmtMoney(row.balance) }}</b></template>
           </el-table-column>
-          <el-table-column prop="openItemCount" label="待清分摊笔数" width="120" align="center" />
-          <el-table-column label="操作" width="130">
+          <el-table-column prop="openItemCount" label="待清笔数" width="95" align="center" />
+          <el-table-column label="操作" width="125">
             <template #default="{ row }">
-              <el-button v-if="row.balance > 0" link type="primary" size="small" @click="openSettle(row.sourceParty, row.balance)">
-                去清账 / 抵扣
-              </el-button>
+              <el-button v-if="row.balance > 0" link type="primary" size="small" @click="openSettle(row.sourceParty, row.balance)">去清账 / 抵扣</el-button>
               <span v-else class="sub">已结清</span>
             </template>
           </el-table-column>
         </el-table>
 
-        <div class="bar"><b>历史清账与分红抵扣明细</b></div>
+        <div class="bar"><b>{{ selectedYear }} 年按月关联分摊挂账明细</b></div>
+        <el-table :data="matrix?.relatedByMonth || []" border stripe size="small" style="margin-bottom: 16px">
+          <el-table-column prop="period" label="归属月份" width="110" />
+          <el-table-column prop="sourceParty" label="关联公司" min-width="170" />
+          <el-table-column prop="count" label="笔数" width="75" align="center" />
+          <el-table-column label="当月分摊额" width="135" align="right"><template #default="{ row }">{{ fmtMoney(row.allocated) }}</template></el-table-column>
+          <el-table-column label="已清账/抵扣" width="135" align="right"><template #default="{ row }">{{ fmtMoney(row.settled) }}</template></el-table-column>
+          <el-table-column label="该月未结余额" width="140" align="right">
+            <template #default="{ row }"><b :style="{ color: row.balance > 0 ? '#b45309' : '#16a34a' }">{{ fmtMoney(row.balance) }}</b></template>
+          </el-table-column>
+        </el-table>
+
+        <div class="bar"><b>历史清账与分红抵扣记录</b></div>
         <el-table :data="settlements" border stripe size="small">
           <el-table-column prop="settlementNo" label="清账单号" width="150" />
-          <el-table-column prop="sourceParty" label="关联公司" width="170" />
+          <el-table-column prop="sourceParty" label="关联公司" width="160" />
           <el-table-column prop="settleDate" label="清账日期" width="110" />
-          <el-table-column label="金额" width="130" align="right">
-            <template #default="{ row }"><b>{{ fmtMoney(row.amount) }}</b></template>
-          </el-table-column>
-          <el-table-column prop="settleMethod" label="清账方式" width="130" />
-          <el-table-column label="经营账冲平凭证" width="125">
-            <template #default="{ row }">{{ row.opsVoucherId ? `ops#${row.opsVoucherId}` : '—' }}</template>
-          </el-table-column>
-          <el-table-column prop="remark" label="备注" min-width="200" />
+          <el-table-column label="金额" width="130" align="right"><template #default="{ row }"><b>{{ fmtMoney(row.amount) }}</b></template></el-table-column>
+          <el-table-column prop="settleMethod" label="清账方式" width="125" />
+          <el-table-column label="经营账凭证" width="110"><template #default="{ row }">{{ row.opsVoucherId ? `ops#${row.opsVoucherId}` : '—' }}</template></el-table-column>
+          <el-table-column prop="remark" label="备注" min-width="180" />
         </el-table>
       </el-tab-pane>
 
-      <!-- Tab 3: 月度固定分摊模板 -->
-      <el-tab-pane label="⚙️ 月度分摊模板（自动出草稿）" name="templates" v-if="canManage">
+      <!-- Tab 4: ⚙️ 月度分摊模板 -->
+      <el-tab-pane label="⚙️ 月度分摊模板" name="templates" v-if="canManage">
         <div class="bar">
-          <b>每月 25 日自动生成以下启用模板草稿并推送企微核对（默认不扣未来银行现金水位，仅当勾选「计入水位」才参与现金预测）</b>
+          <b>每月 25 日自动按模板生成当月草稿并推企微核对（关联挂账默认不扣未来现金水位）</b>
           <el-button size="small" type="primary" @click="openEditTemplate()">+ 新增模板</el-button>
         </div>
         <el-table :data="templates" border stripe size="small">
@@ -514,9 +705,7 @@ onMounted(loadAll)
             </template>
           </el-table-column>
           <el-table-column prop="sourceParty" label="默认来源方" width="130" />
-          <el-table-column label="月度参考金额" width="125" align="right">
-            <template #default="{ row }">{{ fmtMoney(row.defaultAmount) }}</template>
-          </el-table-column>
+          <el-table-column label="月度参考金额" width="125" align="right"><template #default="{ row }">{{ fmtMoney(row.defaultAmount) }}</template></el-table-column>
           <el-table-column label="计入资金水位" width="110" align="center">
             <template #default="{ row }">
               <el-tag size="small" :type="row.includeInWaterline === 1 ? 'danger' : 'info'" effect="plain">
@@ -524,23 +713,110 @@ onMounted(loadAll)
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="状态" width="80" align="center">
-            <template #default="{ row }">
-              <el-tag size="small" :type="row.enabled === 1 ? 'success' : 'info'">{{ row.enabled === 1 ? '启用' : '停用' }}</el-tag>
-            </template>
+          <el-table-column label="状态" width="75" align="center">
+            <template #default="{ row }"><el-tag size="small" :type="row.enabled === 1 ? 'success' : 'info'">{{ row.enabled === 1 ? '启用' : '停用' }}</el-tag></template>
           </el-table-column>
-          <el-table-column label="操作" width="90">
-            <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openEditTemplate(row)">编辑</el-button>
-            </template>
+          <el-table-column label="操作" width="80">
+            <template #default="{ row }"><el-button link type="primary" size="small" @click="openEditTemplate(row)">编辑</el-button></template>
           </el-table-column>
         </el-table>
       </el-tab-pane>
     </el-tabs>
 
-    <!-- 新增/编辑费用单弹窗 -->
-    <el-dialog v-model="expDlg" :title="expForm.id ? '编辑费用草稿' : '登记运营费用 / 关联公司分摊'" width="560px">
+    <!-- ⚡ 某月四项一键快录弹窗 -->
+    <el-dialog v-model="batchDlg" title="⚡ 某月四项服务费一键快录（精准归属到所选月份）" width="660px">
+      <el-form label-width="100px" size="small">
+        <el-row :gutter="12">
+          <el-col :span="10">
+            <el-form-item label="归属月份" required>
+              <el-date-picker v-model="batchForm.period" type="month" value-format="YYYY-MM" style="width: 100%" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="14">
+            <el-form-item label="入账口径">
+              <el-radio-group v-model="batchForm.bearMode">
+                <el-radio-button value="RELATED_ALLOC">关联分摊(仅ops)</el-radio-button>
+                <el-radio-button value="COMPANY_PAID">本司实付(双账)</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-form-item label="来源关联公司">
+          <el-input v-model="batchForm.sourceParty" style="width: 240px" />
+          <el-switch v-model="batchForm.confirmNow" style="margin-left: 16px" />
+          <span class="sub" style="margin-left: 6px">立即确认入账（未填金额的项自动跳过）</span>
+        </el-form-item>
+      </el-form>
+      <el-table :data="batchForm.items" border size="small">
+        <el-table-column prop="category" label="费用分类" width="140" />
+        <el-table-column label="本月分摊/发生金额 (元)" width="170">
+          <template #default="{ row }">
+            <el-input-number v-model="row.amount" :min="0" :precision="2" :controls="false" size="small" style="width: 100%" placeholder="0 或留空跳过" />
+          </template>
+        </el-table-column>
+        <el-table-column label="分摊依据 / 备注 (选填)">
+          <template #default="{ row }">
+            <el-input v-model="row.allocBasis" size="small" placeholder="免票免合同，可简写说明" />
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="batchDlg = false">取消</el-button>
+        <el-button type="primary" :loading="batchSaving" @click="submitBatchMonth">
+          {{ batchForm.confirmNow ? `保存并入账至 ${batchForm.period}` : `保存为 ${batchForm.period} 草稿` }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 📆 跨月费用自动按月均摊弹窗 -->
+    <el-dialog v-model="spreadDlg" title="📆 跨月一次性费用自动按月均摊（如季度/年度顾问费）" width="560px">
+      <el-form :model="spreadForm" label-width="110px" size="small">
+        <el-form-item label="入账口径">
+          <el-radio-group v-model="spreadForm.bearMode">
+            <el-radio-button value="RELATED_ALLOC">关联分摊(无票·仅ops)</el-radio-button>
+            <el-radio-button value="COMPANY_PAID">本司实付(双账)</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="费用分类" required>
+          <el-select v-model="spreadForm.category" style="width: 100%">
+            <el-option v-for="c in CATEGORIES" :key="c" :label="c" :value="c" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="起止归属月份" required>
+          <div style="display: flex; align-items: center; gap: 8px; width: 100%">
+            <el-date-picker v-model="spreadForm.startPeriod" type="month" value-format="YYYY-MM" placeholder="起始月" style="flex: 1" />
+            <span>至</span>
+            <el-date-picker v-model="spreadForm.endPeriod" type="month" value-format="YYYY-MM" placeholder="结束月" style="flex: 1" />
+          </div>
+        </el-form-item>
+        <el-form-item label="待均摊总额" required>
+          <el-input-number v-model="spreadForm.totalAmount" :min="0.01" :precision="2" :controls="false" style="width: 100%" placeholder="如全年律师费 24000" />
+        </el-form-item>
+        <el-alert v-if="spreadPreview" type="success" :closable="false" :title="spreadPreview" style="margin-bottom: 12px" />
+        <el-form-item label="来源关联公司">
+          <el-input v-model="spreadForm.sourceParty" />
+        </el-form-item>
+        <el-form-item label="分摊依据">
+          <el-input v-model="spreadForm.allocBasis" placeholder="如：2026年度常年法律顾问费按月分摊" />
+        </el-form-item>
+        <el-form-item label="拆月后立即入账">
+          <el-switch v-model="spreadForm.confirmNow" />
+          <span class="sub" style="margin-left: 8px">关闭则先生成各月草稿，开启则直接全部入各月经营账</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="spreadDlg = false">取消</el-button>
+        <el-button type="primary" :loading="spreadSaving" @click="submitSpread">确认按月拆分</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 单笔新增/编辑费用单弹窗（显式选择归属月份） -->
+    <el-dialog v-model="expDlg" :title="expForm.id ? '编辑费用草稿' : '单笔登记运营费用 / 关联分摊'" width="560px">
       <el-form :model="expForm" label-width="115px" size="small">
+        <el-form-item label="归属月份" required>
+          <el-date-picker v-model="expForm.period" type="month" value-format="YYYY-MM" style="width: 160px" />
+          <span class="sub" style="margin-left: 8px">凭证与月报严格按此归属月份入账，补录历史月绝不串月</span>
+        </el-form-item>
         <el-form-item label="入账口径" required>
           <el-radio-group v-model="expForm.bearMode">
             <el-radio-button value="RELATED_ALLOC">关联公司分摊（无票免税账）</el-radio-button>
@@ -553,19 +829,16 @@ onMounted(loadAll)
           </el-select>
         </el-form-item>
         <el-form-item :label="expForm.bearMode === 'RELATED_ALLOC' ? '分摊关联公司' : '收款方/报销人'">
-          <el-input v-model="expForm.sourceParty" placeholder="如：老板关联公司 / 某员工姓名" />
-        </el-form-item>
-        <el-form-item label="发生日期" required>
-          <el-date-picker v-model="expForm.bizDate" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
+          <el-input v-model="expForm.sourceParty" />
         </el-form-item>
         <el-form-item label="费用金额 (元)" required>
-          <el-input-number v-model="expForm.amount" :min="0" :precision="2" :controls="false" style="width: 100%" placeholder="输入金额" />
+          <el-input-number v-model="expForm.amount" :min="0" :precision="2" :controls="false" style="width: 100%" />
         </el-form-item>
         <el-form-item label="分摊依据/事由">
-          <el-input v-model="expForm.allocBasis" placeholder="免合同免发票；可简写分摊依据，如：11月集团财务/IT分摊" />
+          <el-input v-model="expForm.allocBasis" placeholder="免合同免发票；可简写分摊依据" />
         </el-form-item>
         <el-form-item label="发票号 (选填)" v-if="expForm.bearMode === 'COMPANY_PAID'">
-          <el-input v-model="expForm.invoiceNo" placeholder="有发票时选填" />
+          <el-input v-model="expForm.invoiceNo" />
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="expForm.remark" />
@@ -573,53 +846,41 @@ onMounted(loadAll)
         <el-form-item label="立即入账" v-if="canManage && !expForm.id">
           <el-switch v-model="expForm.confirmNow" />
           <span class="sub" style="margin-left: 8px">
-            {{ expForm.bearMode === 'RELATED_ALLOC' ? '仅过账经营账(ops)挂 2241 往来，不染税务账' : '同步过账 ops + tax 双账扣银行存款' }}
+            {{ expForm.bearMode === 'RELATED_ALLOC' ? '仅过账经营账(ops)挂 2241 往来，不染税务账' : '同步过账 ops + tax 双账' }}
           </span>
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="expDlg = false">取消</el-button>
         <el-button type="primary" :loading="expSaving" @click="submitExpense">
-          {{ expForm.confirmNow && !expForm.id ? '保存并确认入账' : '保存草稿' }}
+          {{ expForm.confirmNow && !expForm.id ? `保存并入账至 ${expForm.period}` : '保存草稿' }}
         </el-button>
       </template>
     </el-dialog>
 
     <!-- 草稿核对确认入账弹窗 -->
     <el-dialog v-model="confirmDlg" :title="`核对确认入账 · ${confirmForm.expenseNo}`" width="480px">
-      <el-alert
-        type="warning"
-        :closable="false"
-        style="margin-bottom: 12px"
-        :title="confirmForm.bearMode === 'RELATED_ALLOC' ? '关联分摊模式：免票免合同，确认后仅生成经营账(ops)凭证（借管理费用/贷2241关联往来），绝不进入税务报税账。' : '本司实付模式：确认后生成 ops + tax 双账凭证并扣减银行存款。'"
-      />
       <el-form label-width="100px" size="small">
         <el-form-item label="费用分类"><b>{{ confirmForm.category }}</b></el-form-item>
+        <el-form-item label="归属月份" required>
+          <el-date-picker v-model="confirmForm.period" type="month" value-format="YYYY-MM" style="width: 100%" />
+        </el-form-item>
         <el-form-item label="实际金额" required>
           <el-input-number v-model="confirmForm.amount" :min="0.01" :precision="2" :controls="false" style="width: 100%" />
         </el-form-item>
-        <el-form-item label="入账日期">
-          <el-date-picker v-model="confirmForm.bizDate" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="分摊依据">
-          <el-input v-model="confirmForm.allocBasis" />
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="confirmForm.remark" />
-        </el-form-item>
+        <el-form-item label="分摊依据"><el-input v-model="confirmForm.allocBasis" /></el-form-item>
+        <el-form-item label="备注"><el-input v-model="confirmForm.remark" /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="confirmDlg = false">取消</el-button>
-        <el-button type="success" :loading="confirmSaving" @click="submitConfirmDraft">确认入账并过账凭证</el-button>
+        <el-button type="success" :loading="confirmSaving" @click="submitConfirmDraft">确认入账至 {{ confirmForm.period }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 关联公司往来清账弹窗 -->
     <el-dialog v-model="settleDlg" title="登记关联公司往来清账 / 分红抵扣（2241）" width="480px">
       <el-form :model="settleForm" label-width="105px" size="small">
-        <el-form-item label="关联公司" required>
-          <el-input v-model="settleForm.sourceParty" />
-        </el-form-item>
+        <el-form-item label="关联公司" required><el-input v-model="settleForm.sourceParty" /></el-form-item>
         <el-form-item label="清账方式" required>
           <el-select v-model="settleForm.settleMethod" style="width: 100%">
             <el-option label="股东分红抵扣（不扣银行存款）" value="股东分红抵扣" />
@@ -627,15 +888,9 @@ onMounted(loadAll)
             <el-option label="对公划转（扣经营账银行存款）" value="对公划转" />
           </el-select>
         </el-form-item>
-        <el-form-item label="清账金额" required>
-          <el-input-number v-model="settleForm.amount" :min="0.01" :precision="2" :controls="false" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="清账日期" required>
-          <el-date-picker v-model="settleForm.settleDate" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="settleForm.remark" placeholder="如：2026Q4 股东分红抵扣关联分摊费用" />
-        </el-form-item>
+        <el-form-item label="清账金额" required><el-input-number v-model="settleForm.amount" :min="0.01" :precision="2" :controls="false" style="width: 100%" /></el-form-item>
+        <el-form-item label="清账日期" required><el-date-picker v-model="settleForm.settleDate" type="date" value-format="YYYY-MM-DD" style="width: 100%" /></el-form-item>
+        <el-form-item label="备注"><el-input v-model="settleForm.remark" /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="settleDlg = false">取消</el-button>
@@ -643,12 +898,10 @@ onMounted(loadAll)
       </template>
     </el-dialog>
 
-    <!-- 编辑月度模板弹窗 -->
+    <!-- 月度模板编辑弹窗 -->
     <el-dialog v-model="tplDlg" :title="tplForm.id ? '编辑月度分摊模板' : '新增月度分摊模板'" width="500px">
       <el-form :model="tplForm" label-width="115px" size="small">
-        <el-form-item label="模板名称" required>
-          <el-input v-model="tplForm.name" />
-        </el-form-item>
+        <el-form-item label="模板名称" required><el-input v-model="tplForm.name" /></el-form-item>
         <el-form-item label="费用分类" required>
           <el-select v-model="tplForm.category" style="width: 100%">
             <el-option v-for="c in CATEGORIES" :key="c" :label="c" :value="c" />
@@ -660,19 +913,13 @@ onMounted(loadAll)
             <el-radio-button value="COMPANY_PAID">本司实付(双账)</el-radio-button>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="来源关联公司">
-          <el-input v-model="tplForm.sourceParty" />
-        </el-form-item>
-        <el-form-item label="月度参考金额">
-          <el-input-number v-model="tplForm.defaultAmount" :min="0" :precision="2" :controls="false" style="width: 100%" />
-        </el-form-item>
+        <el-form-item label="来源关联公司"><el-input v-model="tplForm.sourceParty" /></el-form-item>
+        <el-form-item label="月度参考金额"><el-input-number v-model="tplForm.defaultAmount" :min="0" :precision="2" :controls="false" style="width: 100%" /></el-form-item>
         <el-form-item label="计入资金水位">
           <el-switch v-model="tplForm.includeInWaterline" />
-          <span class="sub" style="margin-left: 8px">关联挂账建议关闭；若每月需划出现金请开启</span>
+          <span class="sub" style="margin-left: 8px">关联挂账建议关闭；若每月划现请开启</span>
         </el-form-item>
-        <el-form-item label="启用状态">
-          <el-switch v-model="tplForm.enabled" />
-        </el-form-item>
+        <el-form-item label="启用状态"><el-switch v-model="tplForm.enabled" /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="tplDlg = false">取消</el-button>
@@ -694,4 +941,16 @@ onMounted(loadAll)
 .bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
 .bar-left, .bar-right { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .sub { font-size: 12px; color: #6b7280; margin-top: 2px; }
+.cell-btn { cursor: pointer; padding: 4px 2px; border-radius: 4px; }
+.cell-btn:hover { background: #eff6ff; }
+.cell-amt { font-weight: 600; color: #111827; }
+.cell-miss { font-size: 11px; color: #d1d5db; }
+.cell-future { color: #e5e7eb; }
+.month-total-strip { margin-top: 12px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 6px; }
+.mt-head { font-size: 12px; font-weight: 600; color: #4b5563; margin-bottom: 8px; }
+.mt-items { display: grid; grid-template-columns: repeat(12, minmax(64px, 1fr)); gap: 6px; overflow-x: auto; }
+.mt-chip { border: 1px solid #e5e7eb; background: #fff; border-radius: 6px; padding: 6px 4px; cursor: pointer; display: flex; flex-direction: column; align-items: center; font-size: 11.5px; color: #6b7280; }
+.mt-chip.has { border-color: #93c5fd; color: #1d4ed8; }
+.mt-chip.active { border-color: #2563eb; background: #eff6ff; }
+.mt-chip b { font-size: 12px; margin-top: 2px; }
 </style>
