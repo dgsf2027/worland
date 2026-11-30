@@ -4,21 +4,42 @@ import axios from 'axios'
 // ---------- 月度报表包(M3-07) ----------
 
 export interface RentLedgerRow {
-  billId: number; billNo: string; contractNo?: string; periodNo?: number
-  dueDate?: string; amount: number; receivedAmount: number; status: string; billKind?: string; overdue: boolean
+  billId: number; billNo: string; contractNo?: string; customerName?: string; periodNo?: number
+  dueDate?: string; overdueDays?: number; amount: number; receivedAmount: number; status: string; billKind?: string; overdue: boolean
 }
 export interface RentLedger {
   period: string; rows: RentLedgerRow[]
   totalReceivable: number; totalReceived: number; totalOutstanding: number
   billCount: number; matchedCount: number; overdueCount: number; collectionRate: number
+  agingNormal?: number; aging1to7?: number; aging8to15?: number; agingOver15?: number
 }
 export interface PlRow { key: string; label: string; amount: number; subtotal: boolean; note?: string }
-export interface ProfitStatement { period: string; locked: boolean; rows: PlRow[]; operatingProfit: number; bookTaxDiff?: number }
+export interface ProjectProfitRow {
+  projectId: number; projectNo: string; projectName: string; customerName?: string
+  periodRent: number; periodDepr: number; grossProfit: number; grossMarginPct: number
+}
+export interface ProfitStatement {
+  period: string; locked: boolean; rows: PlRow[]; operatingProfit: number
+  bookTaxDiff?: number; projectContributions?: ProjectProfitRow[]
+}
+export interface CashflowLineRow {
+  bizDate?: string; voucherNo: string; direction: 'IN' | 'OUT'; sourceType?: string; summary?: string; amount: number
+}
 export interface CashflowSheet {
   period: string; inflow: number; outflow: number; net: number; inCount: number; outCount: number
   netPosition: number; ownCapital: number; supplierCredit: number; financing: number
+  currentBankBalance?: number; lines?: CashflowLineRow[]
 }
-export interface PayableRow { payableId: number; purchaseInId?: number; stage?: string; dueDate?: string; amount: number; overdue: boolean }
+export interface BalanceSnapshot {
+  asOf?: string
+  bankBalance: number; receivableTotal: number; assetBookValue: number; totalAssets: number
+  supplierPayableTotal: number; relatedPartyPayable: number; totalLiabilities: number
+  paidInCapital: number; retainedEquity: number; totalLiabilitiesAndEquity: number
+}
+export interface PayableRow {
+  payableId: number; purchaseInId?: number; supplierName?: string; contractNo?: string
+  stage?: string; dueDate?: string; amount: number; overdue: boolean
+}
 export interface DueSheet {
   asOf?: string
   receivableWithin1Y: number; receivableBeyond1Y: number; receivableTotal: number; receivableCount: number
@@ -26,6 +47,7 @@ export interface DueSheet {
   payables: PayableRow[]
   relatedPartyPayableTotal?: number
   relatedPartyOpenCount?: number
+  paidWithoutInvoiceTotal?: number
 }
 export interface StatusCount { status: string; count: number }
 export interface AssetSnapshot {
@@ -42,7 +64,7 @@ export interface DistributionSheet {
 export interface MonthlyPackage {
   period: string; periods: string[]; dataAsOf?: string; locked: boolean
   rentLedger: RentLedger; profit: ProfitStatement; cashflow: CashflowSheet
-  dueSheet: DueSheet; asset: AssetSnapshot
+  dueSheet: DueSheet; asset: AssetSnapshot; balanceSheet?: BalanceSnapshot
   distribution: DistributionSheet | null; distributionVisible: boolean; distributionMaskNote?: string
 }
 

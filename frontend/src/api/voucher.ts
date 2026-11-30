@@ -85,6 +85,32 @@ export interface TaxThreshold {
   level: string          // 正常/预警/超限
   opsRevenue: number
   byMonth: MonthRevenue[]
+  rollingFrom?: string
+  rollingTo?: string
+  rolling12Revenue?: number
+  rolling12Remaining?: number
+  rolling12UsedRatio?: number
+  rolling12Level?: string
+}
+
+export interface TaxComplianceOverview {
+  totalRentReceived: number
+  salesInvoicedAmount: number
+  salesPendingInvoiceAmount: number
+  salesPendingInvoiceCount: number
+  salesOverdueInvoiceCount: number
+  estimatedOutputVat3Pct: number
+  totalSupplierPaid: number
+  inputInvoicedAmount: number
+  paidWithoutInvoiceAmount: number
+  opsYearDepreciation: number
+  opsYearRelatedAlloc: number
+  totalBookTaxDiff: number
+  depreciableAssetCount: number
+  totalAssetOriginalValue: number
+  totalAssetBookValue: number
+  totalAccumulatedDepr: number
+  estimatedMonthlyDepr: number
 }
 
 export interface DepreciationRunResult {
@@ -122,9 +148,12 @@ export function backfillRentIncome(): Promise<BackfillResult> {
   return request.post('/rent/vouchers/backfill-rent-income', {})
 }
 
-// ---- 500万营收红线 ----
+// ---- 500万营收红线 & 票税合规总览 ----
 export function fetchTaxThreshold(year?: number): Promise<TaxThreshold> {
   return request.get('/rent/tax/threshold', { params: year ? { year } : {} })
+}
+export function fetchTaxOverview(year?: number): Promise<TaxComplianceOverview> {
+  return request.get('/rent/tax/overview', { params: year ? { year } : {} })
 }
 
 // ---- 折旧 ----

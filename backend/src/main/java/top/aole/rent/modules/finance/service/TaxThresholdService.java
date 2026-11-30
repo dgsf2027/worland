@@ -82,6 +82,25 @@ public class TaxThresholdService {
         }
         t.setLevel(level);
 
+        // V134: 连续 12 个月滚动累计（中国税法小规模转一般纳税人真实标准）
+        LocalDate rollingTo = LocalDate.now();
+        LocalDate rollingFrom = rollingTo.minusMonths(12).plusDays(1);
+        List<LedgerBook> rollingRows = ledgerBookMapper.selectList(new LambdaQueryWrapper<LedgerBook>()
+                .eq(LedgerBook::getBook, VoucherService.BOOK_TAX)
+                .eq(LedgerBook::getEntryType, "revenue")
+                .ge(LedgerBook::getBizDate, rollingFrom).le(LedgerBook::getBizDate, rollingTo));
+        BigDecimal rollingRev = sum(rollingRows);
+        BigDecimal rollingUsed = threshold.signum() > 0
+                ? rollingRev.divide(threshold, 4, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+        String rollingLevel = rollingRev.compareTo(threshold) >= 0 ? "超限"
+                : (rollingUsed.compareTo(warnRatio) >= 0 ? "预警" : "正常");
+        t.setRollingFrom(rollingFrom);
+        t.setRollingTo(rollingTo);
+        t.setRolling12Revenue(rollingRev);
+        t.setRolling12Remaining(threshold.subtract(rollingRev).setScale(2, RoundingMode.HALF_UP));
+        t.setRolling12UsedRatio(rollingUsed);
+        t.setRolling12Level(rollingLevel);
+
         List<VoucherDtos.MonthRevenue> byMonth = new ArrayList<>();
         java.util.Set<String> months = new java.util.TreeSet<>();
         months.addAll(taxByMonth.keySet());

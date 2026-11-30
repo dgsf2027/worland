@@ -37,6 +37,8 @@ public class MonthlyDtos {
         private DueSheet dueSheet;
         /** ⑤ 资产快照(在租/闲置/待处置计数 + 家底金额) */
         private AssetSnapshot asset;
+        /** 期末简易资产负债表（家底表 · V134） */
+        private BalanceSnapshot balanceSheet;
         /** ⑥ 分配表(🔒 按角色可见:财务/老板/GP 见全表,LP 仅本人,其他角色不可见→null) */
         private DistributionSheet distribution;
         /** ⑥ 分配表对当前角色是否可见(false=已按 RBAC 屏蔽) */
@@ -58,6 +60,11 @@ public class MonthlyDtos {
         private int matchedCount;
         private int overdueCount;
         private BigDecimal collectionRate = BigDecimal.ZERO;  // 回款率 = 已收/应收
+        // V134 客户应收账龄分布
+        private BigDecimal agingNormal = BigDecimal.ZERO;
+        private BigDecimal aging1to7 = BigDecimal.ZERO;
+        private BigDecimal aging8to15 = BigDecimal.ZERO;
+        private BigDecimal agingOver15 = BigDecimal.ZERO;
     }
 
     @Data
@@ -65,8 +72,10 @@ public class MonthlyDtos {
         private Long billId;
         private String billNo;
         private String contractNo;
+        private String customerName;
         private Integer periodNo;
         private LocalDate dueDate;
+        private long overdueDays;
         private BigDecimal amount;
         private BigDecimal receivedAmount;
         private String status;
@@ -84,6 +93,20 @@ public class MonthlyDtos {
         private BigDecimal operatingProfit = BigDecimal.ZERO; // 经营利润(合计行)
         /** 本期税会差异（仅入 ops 经营账、不染 tax 税务账的关联方分摊费合计） */
         private BigDecimal bookTaxDiff = BigDecimal.ZERO;
+        /** V134 在租项目月度盈利贡献拆解 */
+        private List<ProjectProfitRow> projectContributions = new ArrayList<>();
+    }
+
+    @Data
+    public static class ProjectProfitRow {
+        private Long projectId;
+        private String projectNo;
+        private String projectName;
+        private String customerName;
+        private BigDecimal periodRent = BigDecimal.ZERO;
+        private BigDecimal periodDepr = BigDecimal.ZERO;
+        private BigDecimal grossProfit = BigDecimal.ZERO;
+        private BigDecimal grossMarginPct = BigDecimal.ZERO;
     }
 
     @Data
@@ -121,6 +144,38 @@ public class MonthlyDtos {
         private BigDecimal ownCapital = BigDecimal.ZERO;        // 层①自有
         private BigDecimal supplierCredit = BigDecimal.ZERO;    // 层②供应商账期
         private BigDecimal financing = BigDecimal.ZERO;         // 层③融资
+        // V134 真实资金收支余额与逐笔穿透明细
+        private BigDecimal currentBankBalance = BigDecimal.ZERO;
+        private List<CashflowLineRow> lines = new ArrayList<>();
+    }
+
+    @Data
+    public static class CashflowLineRow {
+        private LocalDate bizDate;
+        private String voucherNo;
+        private String direction; // IN / OUT
+        private String sourceType;
+        private String summary;
+        private BigDecimal amount = BigDecimal.ZERO;
+    }
+
+    // ==================== V134 期末简易资产负债表（家底表） ====================
+
+    @Data
+    public static class BalanceSnapshot {
+        private LocalDate asOf;
+        // 资产侧
+        private BigDecimal bankBalance = BigDecimal.ZERO;
+        private BigDecimal receivableTotal = BigDecimal.ZERO;
+        private BigDecimal assetBookValue = BigDecimal.ZERO;
+        private BigDecimal totalAssets = BigDecimal.ZERO;
+        // 负债与权益侧
+        private BigDecimal supplierPayableTotal = BigDecimal.ZERO;
+        private BigDecimal relatedPartyPayable = BigDecimal.ZERO;
+        private BigDecimal totalLiabilities = BigDecimal.ZERO;
+        private BigDecimal paidInCapital = BigDecimal.ZERO;
+        private BigDecimal retainedEquity = BigDecimal.ZERO;
+        private BigDecimal totalLiabilitiesAndEquity = BigDecimal.ZERO;
     }
 
     // ==================== ④ 往来(应收/应付到期分层)====================
@@ -142,12 +197,16 @@ public class MonthlyDtos {
         /** 关联公司分摊往来余额（2241 其他应付款-关联公司分摊，仅经营账挂账） */
         private BigDecimal relatedPartyPayableTotal = BigDecimal.ZERO;
         private int relatedPartyOpenCount;
+        /** V134 供应商已付货款但尚未收到 13% 进项专票的风险金额 */
+        private BigDecimal paidWithoutInvoiceTotal = BigDecimal.ZERO;
     }
 
     @Data
     public static class PayableRow {
         private Long payableId;
         private Long purchaseInId;
+        private String supplierName;
+        private String contractNo;
         private String stage;
         private LocalDate dueDate;
         private BigDecimal amount;

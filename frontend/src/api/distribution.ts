@@ -81,15 +81,35 @@ export function fetchInvestors(): Promise<InvestorItem[]> {
 // ---------- 现金流驾驶舱(M3-05) ----------
 
 export interface Bucket { within1Year: number; beyond1Year: number; total: number; count: number }
-export interface MonthFlow { period: string; inflow: number; outflow: number; net: number; cumulative: number }
+export interface MonthFlow { period: string; inflow: number; outflow: number; net: number; cumulative: number; endingBalance?: number }
 export interface Leverage { ownCapital: number; supplierCredit: number; financing: number; total: number; note: string }
+export interface ScheduleItem {
+  direction: 'IN' | 'OUT'
+  dueDate: string
+  daysToDue: number
+  counterparty: string
+  docNo: string
+  stage: string
+  amount: number
+  overdue: boolean
+}
 export interface Cashflow {
   asOf: string
   receivable: Bucket
   payable: Bucket
   forecast: MonthFlow[]
-  leverage: Leverage
+  leverage?: Leverage
   netPosition: number
+  openingCashBalance?: number
+  minForecastBalance?: number
+  minForecastMonth?: string
+  upcoming30dInflow?: number
+  upcoming30dOutflow?: number
+  totalPurchasePrincipal?: number
+  totalRentCollected?: number
+  principalRecoveryPct?: number
+  relatedPartyPayable?: number
+  upcomingItems?: ScheduleItem[]
 }
 
 export function fetchCashflow(months?: number): Promise<Cashflow> {
@@ -101,6 +121,8 @@ export function fetchCashflow(months?: number): Promise<Cashflow> {
 export interface GapItem {
   payableId: number
   purchaseInId?: number
+  counterparty?: string
+  contractNo?: string
   stage: string
   dueDate: string
   daysToDue: number

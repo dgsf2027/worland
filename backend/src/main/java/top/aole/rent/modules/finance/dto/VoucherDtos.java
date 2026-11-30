@@ -124,6 +124,40 @@ public class VoucherDtos {
         private String level;             // 正常/预警/超限
         private BigDecimal opsRevenue;    // 对照:经营账收入(ops≠tax 佐证)
         private List<MonthRevenue> byMonth;
+        // ---- V134 连续12个月滚动累计（税法小规模转一般纳税人真实标准） ----
+        private LocalDate rollingFrom;
+        private LocalDate rollingTo;
+        private BigDecimal rolling12Revenue;
+        private BigDecimal rolling12Remaining;
+        private BigDecimal rolling12UsedRatio;
+        private String rolling12Level;    // 正常/预警/超限
+    }
+
+    // ---------- V134 税务合规总览（3%销项 + 13%进项 + 税会差异 + 在折资产） ----------
+
+    @Data
+    public static class TaxComplianceOverview {
+        // 3% 销项票台账
+        private BigDecimal totalRentReceived = BigDecimal.ZERO;
+        private BigDecimal salesInvoicedAmount = BigDecimal.ZERO;
+        private BigDecimal salesPendingInvoiceAmount = BigDecimal.ZERO;
+        private int salesPendingInvoiceCount;
+        private int salesOverdueInvoiceCount;
+        private BigDecimal estimatedOutputVat3Pct = BigDecimal.ZERO;
+        // 13% 进项票台账
+        private BigDecimal totalSupplierPaid = BigDecimal.ZERO;
+        private BigDecimal inputInvoicedAmount = BigDecimal.ZERO;
+        private BigDecimal paidWithoutInvoiceAmount = BigDecimal.ZERO;
+        // 双账税会差异（ops vs tax）
+        private BigDecimal opsYearDepreciation = BigDecimal.ZERO;
+        private BigDecimal opsYearRelatedAlloc = BigDecimal.ZERO;
+        private BigDecimal totalBookTaxDiff = BigDecimal.ZERO;
+        // 在折资产概览
+        private int depreciableAssetCount;
+        private BigDecimal totalAssetOriginalValue = BigDecimal.ZERO;
+        private BigDecimal totalAssetBookValue = BigDecimal.ZERO;
+        private BigDecimal totalAccumulatedDepr = BigDecimal.ZERO;
+        private BigDecimal estimatedMonthlyDepr = BigDecimal.ZERO;
     }
 
     @Data

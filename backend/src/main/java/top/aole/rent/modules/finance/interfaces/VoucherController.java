@@ -22,6 +22,7 @@ import top.aole.rent.modules.billing.service.RentBillService;
 import top.aole.rent.modules.finance.dto.VoucherDtos;
 import top.aole.rent.modules.finance.service.DepreciationScheduler;
 import top.aole.rent.modules.finance.service.DepreciationService;
+import top.aole.rent.modules.finance.service.TaxComplianceService;
 import top.aole.rent.modules.finance.service.TaxThresholdService;
 import top.aole.rent.modules.finance.service.VoucherExcelService;
 import top.aole.rent.modules.finance.service.VoucherService;
@@ -41,6 +42,7 @@ public class VoucherController {
     private final DepreciationService depreciationService;
     private final DepreciationScheduler depreciationScheduler;
     private final TaxThresholdService taxThresholdService;
+    private final TaxComplianceService taxComplianceService;
     private final RentBillService rentBillService;
     private final VoucherExcelService voucherExcelService;
 
@@ -92,10 +94,16 @@ public class VoucherController {
 
     // ============ M3-08 500万营收红线(取税务账) ============
 
-    @ApiOperation("500万营收红线:本年税务账已确认收入/剩余额度/预警档(正常/预警/超限)+ 经营账对照")
+    @ApiOperation("500万营收红线:连续12个月滚动累计 + 本年税务账已确认收入/剩余额度/预警档")
     @GetMapping("/tax/threshold")
     public R<VoucherDtos.TaxThreshold> taxThreshold(@RequestParam(required = false) Integer year) {
         return R.ok(taxThresholdService.threshold(year));
+    }
+
+    @ApiOperation("V134 税务合规总览：3%销项票 + 13%进项票 + 双账税会差异 + 在折资产概览")
+    @GetMapping("/tax/overview")
+    public R<VoucherDtos.TaxComplianceOverview> taxOverview(@RequestParam(required = false) Integer year) {
+        return R.ok(taxComplianceService.overview(year));
     }
 
     // ============ M3-02 折旧计提/查询 ============

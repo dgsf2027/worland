@@ -16,16 +16,50 @@ public class CashflowDtos {
     @Data
     public static class Cashflow {
         private LocalDate asOf;
-        /** 应收(rent_schedule 未收)按到期分层 */
+        /** 应收(rent_schedule 未收，已扣除部分收款)按到期分层 */
         private Bucket receivable;
-        /** 应付(payable 待付)按到期分层 */
+        /** 应付(合并采购合同40/30/30月结未付节点 + 独立采购单待付)按到期分层 */
         private Bucket payable;
-        /** 净现金流预测曲线(未来 N 月) */
+        /** 净现金流预测曲线(未来 N 月，含真实期初银行余额推演) */
         private List<MonthFlow> forecast;
-        /** 三层杠杆资金占用(自有/供应商账期/融资) */
+        /** 兼容保留字段 */
         private Leverage leverage;
         /** 净头寸 = 应收合计 − 应付合计(粗口径) */
         private BigDecimal netPosition;
+        // ---- V134 实战资金调度字段 ----
+        /** 当前已校准银行可用余额 */
+        private BigDecimal openingCashBalance = BigDecimal.ZERO;
+        /** 未来 N 月预测最低银行余额 */
+        private BigDecimal minForecastBalance = BigDecimal.ZERO;
+        /** 预测最低余额所在月份 */
+        private String minForecastMonth;
+        /** 未来 30 天（含逾期）应回租金 */
+        private BigDecimal upcoming30dInflow = BigDecimal.ZERO;
+        /** 未来 30 天（含逾期）应付供应商货款 */
+        private BigDecimal upcoming30dOutflow = BigDecimal.ZERO;
+        /** 采购合同总本金 */
+        private BigDecimal totalPurchasePrincipal = BigDecimal.ZERO;
+        /** 累计已实收租金 */
+        private BigDecimal totalRentCollected = BigDecimal.ZERO;
+        /** 整体回本进度(%) */
+        private BigDecimal principalRecoveryPct = BigDecimal.ZERO;
+        /** 关联公司分摊往来余额（2241·用于分红抵扣参考） */
+        private BigDecimal relatedPartyPayable = BigDecimal.ZERO;
+        /** 未来 30 天（含已逾期）逐笔收付排款明细 */
+        private List<ScheduleItem> upcomingItems = new java.util.ArrayList<>();
+    }
+
+    /** 未来 30 天（含逾期）出纳逐笔收付排款项（V134）。 */
+    @Data
+    public static class ScheduleItem {
+        private String direction;       // IN=收租 / OUT=付采购款
+        private LocalDate dueDate;
+        private long daysToDue;
+        private String counterparty;    // 客户名或供应商名
+        private String docNo;           // 合同号
+        private String stage;           // 期次或月结节点
+        private BigDecimal amount;
+        private boolean overdue;
     }
 
     /** 到期分层(1年内 / 1年以上 / 合计)。 */
@@ -44,6 +78,7 @@ public class CashflowDtos {
         private BigDecimal outflow;    // 当月预计付款(应付到期)
         private BigDecimal net;        // inflow − outflow
         private BigDecimal cumulative; // 累计净额
+        private BigDecimal endingBalance; // 叠加真实期初银行余额后的月末可用余额
     }
 
     /** 三层杠杆资金占用(§8.4 资金结构·区别于回报四源利润)。 */
@@ -72,7 +107,9 @@ public class CashflowDtos {
     public static class GapItem {
         private Long payableId;
         private Long purchaseInId;
-        private String stage;               // 首付/验收/尾款
+        private String counterparty;        // 供应商名称
+        private String contractNo;          // 采购合同号
+        private String stage;               // 首付/验收/尾款/月结节点
         private LocalDate dueDate;
         private long daysToDue;
         private BigDecimal payableAmount;    // 本笔应付到期
