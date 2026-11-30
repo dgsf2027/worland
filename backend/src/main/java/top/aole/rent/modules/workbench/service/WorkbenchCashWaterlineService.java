@@ -2,6 +2,7 @@ package top.aole.rent.modules.workbench.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import top.aole.rent.common.audit.AuditLogService;
@@ -17,6 +18,7 @@ import top.aole.rent.modules.contract.domain.RentSchedule;
 import top.aole.rent.modules.contract.mapper.ContractMapper;
 import top.aole.rent.modules.contract.mapper.RentScheduleMapper;
 import top.aole.rent.modules.contract.service.PaymentDueDateCalculator;
+import top.aole.rent.modules.expense.service.OperatingExpenseService;
 import top.aole.rent.modules.pcontract.domain.PurchaseContract;
 import top.aole.rent.modules.pcontract.domain.PurchaseContractTerm;
 import top.aole.rent.modules.pcontract.domain.SupplierPayment;
@@ -76,6 +78,9 @@ public class WorkbenchCashWaterlineService {
     private final TaskMapper taskMapper;
     private final OverdueCaseMapper overdueCaseMapper;
     private final AuditLogService auditLogService;
+
+    @Autowired(required = false)
+    private OperatingExpenseService operatingExpenseService;
 
     /** 读取已保存的银行可用余额（缺失兜底 0）。 */
     public BigDecimal savedCashBalance() {
@@ -299,6 +304,16 @@ public class WorkbenchCashWaterlineService {
                     if (!ym.isBefore(startYm) && !ym.isAfter(endYm)) {
                         buckets.get(ym)[1] = buckets.get(ym)[1].add(amt);
                     }
+                }
+            }
+        }
+
+        // ---- 2.5 勾选「计入未来资金水位流出」的固定运营费模板（默认挂账分摊不扣真实现金） ----
+        if (operatingExpenseService != null) {
+            BigDecimal monthlyExpOut = operatingExpenseService.monthlyWaterlineOutflow();
+            if (monthlyExpOut != null && monthlyExpOut.signum() > 0) {
+                for (BigDecimal[] pair : buckets.values()) {
+                    pair[1] = pair[1].add(monthlyExpOut);
                 }
             }
         }

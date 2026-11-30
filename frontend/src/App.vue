@@ -20,7 +20,7 @@ const defaultOpenedMenus = computed(() => {
   if (isFinance.value) open.add('finance')
   const p = route.path
   if (['/asset', '/supplier', '/supplier-inspection', '/inventory', '/service'].includes(p)) open.add('supply')
-  if (['/cashflow', '/voucher', '/monthly'].includes(p)) open.add('finance')
+  if (['/cashflow', '/voucher', '/expense', '/monthly'].includes(p)) open.add('finance')
   if (['/task', '/roster', '/bi-pdca', '/automation', '/import'].includes(p)) open.add('admin')
   return Array.from(open)
 })
@@ -98,6 +98,7 @@ const buildTip = `分支 ${build.branch} · 构建于 ${fmtTime(build.buildTime)
 
           <el-sub-menu index="finance">
             <template #title><span>💰 财务与报表</span></template>
+            <el-menu-item index="/expense">🧾 运营费用与关联分摊</el-menu-item>
             <el-menu-item index="/cashflow">💰 资金计划与分红</el-menu-item>
             <el-menu-item index="/voucher">📚 会计凭证与税务</el-menu-item>
             <el-menu-item index="/monthly">📑 月度经营报表</el-menu-item>

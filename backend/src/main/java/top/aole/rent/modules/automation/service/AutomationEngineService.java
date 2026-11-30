@@ -3,6 +3,7 @@ package top.aole.rent.modules.automation.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import top.aole.rent.common.audit.AuditLogService;
@@ -28,6 +29,8 @@ import top.aole.rent.modules.contract.domain.Contract;
 import top.aole.rent.modules.contract.mapper.ContractMapper;
 import top.aole.rent.modules.customer.domain.Customer;
 import top.aole.rent.modules.customer.mapper.CustomerMapper;
+import top.aole.rent.modules.expense.dto.ExpenseDtos;
+import top.aole.rent.modules.expense.service.OperatingExpenseService;
 import top.aole.rent.modules.pcontract.domain.PurchaseContract;
 import top.aole.rent.modules.pcontract.domain.PurchaseContractTerm;
 import top.aole.rent.modules.pcontract.domain.SupplierPaymentAlloc;
@@ -83,6 +86,9 @@ public class AutomationEngineService {
     private final WebhookNotifyService webhookNotifyService;
     private final AutomationEventService eventService;
     private final AuditLogService auditLogService;
+
+    @Autowired(required = false)
+    private OperatingExpenseService operatingExpenseService;
 
     // ============ 规则与通道配置 ============
 
@@ -224,6 +230,9 @@ public class AutomationEngineService {
                 case "data_self_heal_scan":
                     res = executeDataSelfHealScan(rule);
                     break;
+                case "monthly_expense_alloc_draft":
+                    res = executeMonthlyExpenseAllocDraft(rule);
+                    break;
                 default:
                     res = new AutomationDtos.RunResult();
                     res.setRuleKey(ruleKey);
@@ -303,6 +312,13 @@ public class AutomationEngineService {
                 .append("，未来6月最低水位：**¥").append(fmt(wl.getMinBalance())).append("**")
                 .append(wl.getMinBalanceMonth() != null ? "（" + wl.getMinBalanceMonth() + "）" : "").append("\n");
         md.append("- 在管租赁项目：**").append(activeProjects).append(" 个**");
+        if (operatingExpenseService != null) {
+            ExpenseDtos.SummaryResp exp = operatingExpenseService.summary(today.toString().substring(0, 7));
+            md.append("\n- 本月运营与分摊费：**¥").append(fmt(exp.getPeriodTotal())).append("**")
+                    .append("（关联分摊 ¥").append(fmt(exp.getPeriodRelatedAlloc()))
+                    .append(" / 实付 ¥").append(fmt(exp.getPeriodCompanyPaid())).append("）")
+                    .append("；累计关联挂账：**¥").append(fmt(exp.getRelatedPartyBalanceTotal())).append("**");
+        }
 
         int pushed = webhookNotifyService.pushToRole(rule.getTargetRole(), "耀石租赁 · 老板经营晨报", md.toString());
         AutomationDtos.RunResult res = new AutomationDtos.RunResult();
@@ -339,6 +355,13 @@ public class AutomationEngineService {
         md.append("- 待确认核销银行流水：**").append(pendingBankStmts).append(" 笔**\n");
         md.append("- 待开 3% 销项发票：**").append(pendingInvoices).append(" 笔**\n");
         md.append("- 未来 ").append(days).append(" 天到期采购月结节点：**").append(upcoming.size()).append(" 笔**");
+        int draftExpCnt = 0;
+        if (operatingExpenseService != null) {
+            ExpenseDtos.SummaryResp exp = operatingExpenseService.summary(today.toString().substring(0, 7));
+            draftExpCnt = exp.getDraftCount();
+            md.append("\n- 待核对入账的运营/分摊草稿：**").append(draftExpCnt).append(" 笔**")
+                    .append("（累计关联往来挂账 ¥").append(fmt(exp.getRelatedPartyBalanceTotal())).append("）");
+        }
         if (!upcoming.isEmpty()) {
             md.append("\n\n**近期采购应付明细：**\n");
             for (int i = 0; i < Math.min(5, upcoming.size()); i++) {
@@ -694,6 +717,37 @@ public class AutomationEngineService {
         res.setPushedCount(pushed);
         res.setSummary("自愈清理孤儿待办 " + cleaned.getCleanedCount() + " 条；待处理异常：未绑主合同采购 "
                 + unlinkedPc + " 份，超磅差项目 " + weighAlerts.size() + " 个");
+        res.setPreviewText(md.toString());
+        return res;
+    }
+
+    // ============ 10. 月度关联分摊与运营费自动生草稿 (V133) ============
+
+    private AutomationDtos.RunResult executeMonthlyExpenseAllocDraft(AutomationRule rule) {
+        String period = LocalDate.now().toString().substring(0, 7);
+        if (operatingExpenseService == null) {
+            AutomationDtos.RunResult skip = new AutomationDtos.RunResult();
+            skip.setStatus("SKIPPED");
+            skip.setSummary("运营费用服务未启用");
+            return skip;
+        }
+        ExpenseDtos.GenerateDraftsResult gen = operatingExpenseService.generateMonthlyDrafts(period);
+        ExpenseDtos.SummaryResp sum = operatingExpenseService.summary(period);
+        StringBuilder md = new StringBuilder();
+        md.append("账期：").append(period).append("\n");
+        md.append("- 本次新生成分摊草稿：**").append(gen.getCreatedCount()).append(" 笔**（跳过已有 ").append(gen.getSkippedCount()).append(" 笔）\n");
+        md.append("- 当月待核对入账草稿合计：**").append(sum.getDraftCount()).append(" 笔**\n");
+        md.append("- 累计关联公司往来挂账（2241）：**¥").append(fmt(sum.getRelatedPartyBalanceTotal())).append("**\n");
+        md.append("提示：免票免合同，核对金额后在「运营费用与关联分摊」点「确认入账」即可仅入经营账（不染税务账）。");
+
+        int pushed = (gen.getCreatedCount() > 0 || sum.getDraftCount() > 0)
+                ? webhookNotifyService.pushToRole(rule.getTargetRole(), "月度关联分摊与运营费核对提醒（" + period + "）", md.toString())
+                : 0;
+        AutomationDtos.RunResult res = new AutomationDtos.RunResult();
+        res.setStatus("SUCCESS");
+        res.setAffectedCount(gen.getCreatedCount() + sum.getDraftCount());
+        res.setPushedCount(pushed);
+        res.setSummary("账期 " + period + "：新生成草稿 " + gen.getCreatedCount() + " 笔，当前待核对 " + sum.getDraftCount() + " 笔，已推 " + pushed + " 个通道");
         res.setPreviewText(md.toString());
         return res;
     }

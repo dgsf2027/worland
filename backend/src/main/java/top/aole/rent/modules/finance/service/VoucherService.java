@@ -65,6 +65,8 @@ public class VoucherService {
     private static final String ACC_MAIN_REV = "6001";    private static final String ACC_MAIN_REV_N = "主营业务收入(分期收款销售)";
     private static final String ACC_LEASE_REV = "6051";   private static final String ACC_LEASE_REV_N = "租赁收入";
     private static final String ACC_DEPR_EXP = "6602";    private static final String ACC_DEPR_EXP_N = "折旧费用";
+    private static final String ACC_RELATED_AP = "2241";  private static final String ACC_RELATED_AP_N = "其他应付款-关联公司分摊";
+    private static final String ACC_DIVIDEND_AP = "2232"; private static final String ACC_DIVIDEND_AP_N = "应付股利/股东往来抵扣";
     private static final String ACC_DISPOSAL = "6301";    private static final String ACC_DISPOSAL_N = "资产处置损益";
 
     // ================= 内部过账原语(建头+行+平衡校验+ledger_book+锁账守卫) =================
@@ -239,6 +241,69 @@ public class VoucherService {
         lines.add(cr(ACC_BANK, ACC_BANK_N, amount));
         return post("supplier_payment", paymentId, BOOK_TAX, bizDate, "other", amount,
                 summary == null ? "供应商付款 " + amount + "元" : summary, lines);
+    }
+
+    // ================= 运营服务费与关联分摊 → 双账隔离凭证(V133) =================
+
+    /**
+     * 运营服务费/人员报销/关联公司分摊入账（V133 · 双账严格隔离）：
+     * <ul>
+     *   <li>{@code RELATED_ALLOC}（关联公司分摊 · 无票无合同）：<b>仅入经营账 ops</b>
+     *       （借 6602.xx 管理费用 / 贷 2241 其他应付款-关联公司分摊，entry_type=expense），
+     *       <b>不入税务账 tax</b>，既真实扣减经营利润，又不污染报税账与对公银行余额！</li>
+     *   <li>{@code COMPANY_PAID}（本司对公实付）：<b>同步入 ops + tax 双账</b>
+     *       （借 6602.xx 管理费用 / 贷 1002 银行存款，entry_type=expense）。</li>
+     * </ul>
+     * @return {@code Long[]{opsVoucherId, taxVoucherId}}（关联分摊时 taxVoucherId 为 null）
+     */
+    @Transactional
+    public Long[] postOperatingExpense(Long expenseId, String bearMode, String accountCode, String accountName,
+                                       BigDecimal amount, LocalDate bizDate, String summary) {
+        if (amount == null || amount.signum() <= 0) {
+            throw new BizException(400, "运营费用金额必须大于 0");
+        }
+        boolean relatedAlloc = "RELATED_ALLOC".equalsIgnoreCase(bearMode);
+        List<Entry> opsLines = new ArrayList<>();
+        opsLines.add(dr(accountCode, accountName, amount));
+        if (relatedAlloc) {
+            opsLines.add(cr(ACC_RELATED_AP, ACC_RELATED_AP_N, amount));
+        } else {
+            opsLines.add(cr(ACC_BANK, ACC_BANK_N, amount));
+        }
+        Long opsId = post("operating_expense", expenseId, BOOK_OPS, bizDate, "expense", amount,
+                "[经营]" + summary, opsLines);
+        Long taxId = null;
+        if (!relatedAlloc) {
+            List<Entry> taxLines = new ArrayList<>();
+            taxLines.add(dr(accountCode, accountName, amount));
+            taxLines.add(cr(ACC_BANK, ACC_BANK_N, amount));
+            taxId = post("operating_expense", expenseId, BOOK_TAX, bizDate, "expense", amount,
+                    "[税务]" + summary, taxLines);
+        }
+        log.info("[凭证·运营费用] expense#{} mode={} {} ops凭证#{} tax凭证#{}",
+                expenseId, bearMode, amount, opsId, taxId);
+        return new Long[]{opsId, taxId};
+    }
+
+    /**
+     * 关联公司分摊往来清账/分红抵扣（V133 · 仅经营账 ops，entry_type=other 防重复计费）：
+     * 借 2241 其他应付款-关联公司分摊 / 贷 1002 银行存款（对公划转）或 2232 应付股利/股东往来抵扣。
+     */
+    @Transactional
+    public Long postRelatedPartySettlement(Long settlementId, String settleMethod, BigDecimal amount,
+                                           LocalDate bizDate, String summary) {
+        if (amount == null || amount.signum() <= 0) {
+            throw new BizException(400, "清账金额必须大于 0");
+        }
+        List<Entry> opsLines = new ArrayList<>();
+        opsLines.add(dr(ACC_RELATED_AP, ACC_RELATED_AP_N, amount));
+        if ("对公划转".equals(settleMethod)) {
+            opsLines.add(cr(ACC_BANK, ACC_BANK_N, amount));
+        } else {
+            opsLines.add(cr(ACC_DIVIDEND_AP, ACC_DIVIDEND_AP_N, amount));
+        }
+        return post("related_settlement", settlementId, BOOK_OPS, bizDate, "other", amount,
+                "[经营·关联清账]" + summary, opsLines);
     }
 
     // ================= 转让/处置 → 残值凭证(双账 · M4-01/02) =================

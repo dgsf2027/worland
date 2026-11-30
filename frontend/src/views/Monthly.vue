@@ -136,6 +136,13 @@ onMounted(loadAll)
 
         <!-- ② 利润表 -->
         <el-tab-pane label="② 利润表(ops)" name="profit">
+          <el-alert
+            v-if="pkg?.profit.bookTaxDiff && pkg.profit.bookTaxDiff > 0"
+            type="warning"
+            :closable="false"
+            style="margin-bottom: 10px"
+            :title="`本期税会差异：${money(pkg.profit.bookTaxDiff)}（老板关联公司分摊费用，无票免合同，已扣减经营利润但未进入税务报税账 tax）`"
+          />
           <el-table :data="pkg?.profit.rows || []" size="small" border>
             <el-table-column label="项目"><template #default="s">
               <b v-if="s.row.subtotal">{{ s.row.label }}</b><span v-else>{{ s.row.label }}</span>
@@ -160,7 +167,11 @@ onMounted(loadAll)
         <el-tab-pane label="④ 往来" name="due">
           <div class="kpis" v-if="pkg">
             <div class="kpi"><span>应收未收</span><b>{{ money(pkg.dueSheet.receivableTotal) }}</b></div>
-            <div class="kpi"><span>应付待付</span><b>{{ money(pkg.dueSheet.payableTotal) }}</b></div>
+            <div class="kpi"><span>应付待付(供应商)</span><b>{{ money(pkg.dueSheet.payableTotal) }}</b></div>
+            <div class="kpi" v-if="pkg.dueSheet.relatedPartyPayableTotal != null">
+              <span>关联分摊往来(2241)</span>
+              <b>{{ money(pkg.dueSheet.relatedPartyPayableTotal) }}</b>
+            </div>
           </div>
           <el-table :data="pkg?.dueSheet.payables || []" size="small" border>
             <el-table-column prop="stage" label="阶段" width="90" />

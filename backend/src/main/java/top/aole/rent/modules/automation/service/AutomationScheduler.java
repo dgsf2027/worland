@@ -60,4 +60,9 @@ public class AutomationScheduler {
     public void dailyAutoNominalBuyout() {
         engine.runRule("auto_nominal_buyout", "CRON", false);
     }
+
+    @Scheduled(cron = "0 5 9 25 * ?")
+    public void monthlyExpenseAllocDraft() {
+        engine.runRule("monthly_expense_alloc_draft", "CRON", false);
+    }
 }

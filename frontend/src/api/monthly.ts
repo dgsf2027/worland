@@ -13,7 +13,7 @@ export interface RentLedger {
   billCount: number; matchedCount: number; overdueCount: number; collectionRate: number
 }
 export interface PlRow { key: string; label: string; amount: number; subtotal: boolean; note?: string }
-export interface ProfitStatement { period: string; locked: boolean; rows: PlRow[]; operatingProfit: number }
+export interface ProfitStatement { period: string; locked: boolean; rows: PlRow[]; operatingProfit: number; bookTaxDiff?: number }
 export interface CashflowSheet {
   period: string; inflow: number; outflow: number; net: number; inCount: number; outCount: number
   netPosition: number; ownCapital: number; supplierCredit: number; financing: number
@@ -24,6 +24,8 @@ export interface DueSheet {
   receivableWithin1Y: number; receivableBeyond1Y: number; receivableTotal: number; receivableCount: number
   payableWithin1Y: number; payableBeyond1Y: number; payableTotal: number; payableCount: number
   payables: PayableRow[]
+  relatedPartyPayableTotal?: number
+  relatedPartyOpenCount?: number
 }
 export interface StatusCount { status: string; count: number }
 export interface AssetSnapshot {

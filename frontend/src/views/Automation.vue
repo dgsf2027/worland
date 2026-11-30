@@ -98,7 +98,7 @@ async function handleRunNow(r: AutomationRule) {
     const res = await runAutomationRule(r.ruleKey)
     runPreview.value = res
     runPreviewVisible.value = true
-    await Promise.all([loadRules(), loadLogs()])
+    await Promise.all([loadRules(), loadLogs(), loadChannels()])
   } finally {
     runningKey.value = null
   }
@@ -435,7 +435,7 @@ onMounted(async () => {
 
     <el-tabs v-model="activeTab" type="border-card">
       <!-- Tab 1: 自动化总控台 -->
-      <el-tab-pane label="⚡ 自动化总控台（10条规则）" name="rules">
+      <el-tab-pane :label="`⚡ 自动化总控台（${rules.length}条规则）`" name="rules">
         <el-table :data="rules" v-loading="rulesLoading" border stripe size="small">
           <el-table-column prop="category" label="分类" width="95">
             <template #default="{ row }">

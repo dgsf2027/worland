@@ -312,11 +312,12 @@ public class DistributionService {
 
     // ================= 计算工具 =================
 
-    /** 经营账(ops)本期净利 = revenue − cost(有符号净额·净红冲)。 */
+    /** 经营账(ops)本期净利 = revenue − cost − expense(有符号净额·净红冲,含运营服务费与关联分摊)。 */
     private BigDecimal opsProfit(String period) {
         BigDecimal revenue = sumLedger(VoucherService.BOOK_OPS, "revenue", period);
         BigDecimal cost = sumLedger(VoucherService.BOOK_OPS, "cost", period);
-        return revenue.subtract(cost).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal expense = sumLedger(VoucherService.BOOK_OPS, "expense", period);
+        return revenue.subtract(cost).subtract(expense).setScale(2, RoundingMode.HALF_UP);
     }
 
     private BigDecimal sumLedger(String book, String entryType, String period) {

@@ -81,13 +81,13 @@ function remove(index: number) {
         <el-button link type="danger" :disabled="busy || disabled" @click="remove(index)">移除</el-button>
       </div>
       <el-alert v-if="row.error" :title="row.error" type="warning" :closable="false" />
-      <el-form label-width="90px" :disabled="busy || disabled">
+      <el-form label-width="90px">
         <el-row :gutter="12">
-          <el-col :span="12"><el-form-item label="付款金额" required><el-input-number v-model="row.amount" :min="0.01" :precision="2" :controls="false" style="width: 100%" /></el-form-item></el-col>
-          <el-col :span="12"><el-form-item label="付款日期" required><el-date-picker v-model="row.paidDate" type="date" value-format="YYYY-MM-DD" style="width: 100%" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="付款金额" required><el-input-number v-model="row.amount" :disabled="busy || disabled" :min="0.01" :precision="2" :controls="false" style="width: 100%" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="付款日期" required><el-date-picker v-model="row.paidDate" :disabled="busy || disabled" type="date" value-format="YYYY-MM-DD" style="width: 100%" /></el-form-item></el-col>
         </el-row>
-        <el-form-item label="银行流水号"><el-input v-model="row.bankSerial" maxlength="64" placeholder="填写此张回单的流水号，请勿填写合并流水号" /></el-form-item>
-        <el-form-item label="备注"><el-input v-model="row.remark" maxlength="255" /></el-form-item>
+        <el-form-item label="银行流水号"><el-input v-model="row.bankSerial" :disabled="busy || disabled" maxlength="64" placeholder="填写此张回单的流水号，请勿填写合并流水号" /></el-form-item>
+        <el-form-item label="备注"><el-input v-model="row.remark" :disabled="busy || disabled" maxlength="255" /></el-form-item>
       </el-form>
       <el-button v-if="row.status === 'failed'" size="small" :disabled="busy || disabled" @click="retry(row)">重试上传</el-button>
     </div>

@@ -3,6 +3,7 @@ package top.aole.rent.modules.monthly.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import top.aole.rent.common.auth.CurrentUser;
 import top.aole.rent.common.auth.UserContext;
@@ -18,6 +19,8 @@ import top.aole.rent.modules.billing.mapper.AccountingPeriodMapper;
 import top.aole.rent.modules.billing.mapper.RentBillMapper;
 import top.aole.rent.modules.distribution.dto.DistributionDtos;
 import top.aole.rent.modules.distribution.service.DistributionService;
+import top.aole.rent.modules.expense.dto.ExpenseDtos;
+import top.aole.rent.modules.expense.service.OperatingExpenseService;
 import top.aole.rent.modules.finance.domain.LedgerBook;
 import top.aole.rent.modules.finance.domain.Voucher;
 import top.aole.rent.modules.finance.domain.VoucherLine;
@@ -61,6 +64,9 @@ public class MonthlyReportService {
     private final AssetMapper assetMapper;
     private final AssetDepreciationLineMapper depreciationLineMapper;
     private final DistributionService distributionService;
+
+    @Autowired(required = false)
+    private OperatingExpenseService operatingExpenseService;
 
     private static final String ACC_BANK = "1002"; // 银行存款(现金流水口径)
     /** 分配表可见角色(其余角色 → 分配表不出现,§4.5 分配明细按角色可见) */
@@ -192,19 +198,41 @@ public class MonthlyReportService {
         }
         BigDecimal revenue = byType.getOrDefault("revenue", BigDecimal.ZERO);
         BigDecimal cost = byType.getOrDefault("cost", BigDecimal.ZERO);
+        BigDecimal expense = byType.getOrDefault("expense", BigDecimal.ZERO);
         BigDecimal residual = byType.getOrDefault("residual", BigDecimal.ZERO);
-        BigDecimal op = revenue.subtract(cost).add(residual);
+        BigDecimal op = revenue.subtract(cost).subtract(expense).add(residual);
 
         pl.getRows().add(new MonthlyDtos.PlRow("leaseRevenue", "租赁收入", scale2(revenue), false,
                 "ops 账 revenue 净额(6051 租赁收入·净红冲)"));
         pl.getRows().add(new MonthlyDtos.PlRow("depreciation", "折旧费用", scale2(cost.negate()), false,
                 "ops 账 cost 净额(6602 折旧费用)"));
+
+        ExpenseDtos.SummaryResp expSum = operatingExpenseService == null ? null : operatingExpenseService.summary(period);
+        String expNote = "ops 账 expense 净额(6602.01~99 管理与服务费用)";
+        if (expSum != null) {
+            pl.setBookTaxDiff(scale2(expSum.getPeriodBookTaxDiff()));
+            if (expense.signum() != 0) {
+                expNote = "其中：关联分摊(无票仅入经营账) ¥" + scale2(expSum.getPeriodRelatedAlloc())
+                        + " · 本司对公实付 ¥" + scale2(expSum.getPeriodCompanyPaid());
+            }
+        }
+        pl.getRows().add(new MonthlyDtos.PlRow("operatingExpense", "管理与服务费用", scale2(expense.negate()), false, expNote));
+        if (expSum != null && expSum.getByCategory() != null) {
+            for (ExpenseDtos.CategoryTotal ct : expSum.getByCategory()) {
+                if (ct.getTotalAmount() != null && ct.getTotalAmount().signum() > 0) {
+                    String catNote = ct.getAccountCode() + " · 关联分摊 ¥" + scale2(ct.getRelatedAllocAmount())
+                            + " / 实付 ¥" + scale2(ct.getCompanyPaidAmount());
+                    pl.getRows().add(new MonthlyDtos.PlRow("expense_" + ct.getAccountCode(),
+                            "  └ " + ct.getCategory(), scale2(ct.getTotalAmount().negate()), false, catNote));
+                }
+            }
+        }
         if (residual.signum() != 0) {
             pl.getRows().add(new MonthlyDtos.PlRow("residual", "残值损益", scale2(residual), false,
                     "ops 账 residual(转让处置损益)"));
         }
         pl.getRows().add(new MonthlyDtos.PlRow("operatingProfit", "经营利润", scale2(op), true,
-                "= 租赁收入 − 折旧费用 ± 残值损益"));
+                "= 租赁收入 − 折旧费用 − 管理与服务费用 ± 残值损益"));
         pl.setOperatingProfit(scale2(op));
         return pl;
     }
@@ -284,6 +312,17 @@ public class MonthlyReportService {
             row.setAmount(nz(pay.getAmount()));
             row.setOverdue(pay.getDueDate() != null && pay.getDueDate().isBefore(today));
             ds.getPayables().add(row);
+        }
+        if (operatingExpenseService != null) {
+            ExpenseDtos.SummaryResp expSum = operatingExpenseService.summary(null);
+            ds.setRelatedPartyPayableTotal(scale2(expSum.getRelatedPartyBalanceTotal()));
+            int openCnt = 0;
+            if (expSum.getRelatedBalances() != null) {
+                for (ExpenseDtos.RelatedPartyBalance rb : expSum.getRelatedBalances()) {
+                    openCnt += rb.getOpenItemCount();
+                }
+            }
+            ds.setRelatedPartyOpenCount(openCnt);
         }
         return ds;
     }

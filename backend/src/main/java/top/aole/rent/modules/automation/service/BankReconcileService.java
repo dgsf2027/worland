@@ -273,6 +273,7 @@ public class BankReconcileService {
                          Map<Long, Contract> ctMap, Map<Long, Customer> custMap) {
         String cp = norm(st.getCounterpartyName());
         String memo = norm(st.getMemo());
+        Integer periodHint = extractPeriodHint(st.getMemo());
         BigDecimal amt = st.getAmount();
 
         RentBill bestBill = null;
@@ -319,6 +320,10 @@ public class BankReconcileService {
                 score = 75;
                 reason = "金额唯一精确匹配（可能为代付/个人卡转账，请核对付款人）";
             }
+            if (score > 0 && periodHint != null && b.getPeriodNo() != null && periodHint.equals(b.getPeriodNo())) {
+                score = Math.min(99, score + 2);
+                reason = reason + " · 命中第" + periodHint + "期";
+            }
             if (score > bestScore) {
                 bestScore = score;
                 bestBill = b;
@@ -346,6 +351,15 @@ public class BankReconcileService {
     }
 
     // ============ CSV / Excel 解析 ============
+
+    private static Integer extractPeriodHint(String rawMemo) {
+        if (rawMemo == null || rawMemo.isEmpty()) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("第\\s*(\\d{1,3})\\s*期").matcher(rawMemo);
+        if (m.find()) {
+            try { return Integer.parseInt(m.group(1)); } catch (NumberFormatException ignored) {}
+        }
+        return null;
+    }
 
     private List<AutomationDtos.ManualStatementInput> parseCsv(byte[] bytes) throws Exception {
         String text = new String(bytes, StandardCharsets.UTF_8);

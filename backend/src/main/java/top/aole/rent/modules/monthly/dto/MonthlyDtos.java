@@ -82,6 +82,8 @@ public class MonthlyDtos {
         private boolean locked;
         private List<PlRow> rows = new ArrayList<>();
         private BigDecimal operatingProfit = BigDecimal.ZERO; // 经营利润(合计行)
+        /** 本期税会差异（仅入 ops 经营账、不染 tax 税务账的关联方分摊费合计） */
+        private BigDecimal bookTaxDiff = BigDecimal.ZERO;
     }
 
     @Data
@@ -137,6 +139,9 @@ public class MonthlyDtos {
         private BigDecimal payableTotal = BigDecimal.ZERO;
         private int payableCount;
         private List<PayableRow> payables = new ArrayList<>();
+        /** 关联公司分摊往来余额（2241 其他应付款-关联公司分摊，仅经营账挂账） */
+        private BigDecimal relatedPartyPayableTotal = BigDecimal.ZERO;
+        private int relatedPartyOpenCount;
     }
 
     @Data
