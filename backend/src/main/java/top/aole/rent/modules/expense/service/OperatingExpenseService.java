@@ -193,9 +193,14 @@ public class OperatingExpenseService {
         if (req.getId() != null) {
             ex = require(req.getId());
             if (!"草稿".equals(ex.getStatus())) {
-                throw new BizException(400, "仅「草稿」状态的费用单可直接编辑；已入账单据请先作废红冲");
+                throw new BizException(400, "仅「草稿」状态的费用单可直接编辑；已入账单据请先作废红冲或直接覆盖录入");
             }
         } else {
+            // 默认防重复计算：若同归属月份 + 同费用分类 + 同入账口径已存在未结清记录，自动红冲并覆盖合并
+            boolean overwrite = !Boolean.FALSE.equals(req.getOverwriteExisting());
+            if (overwrite) {
+                replaceExistingInSlot(period, category, bearMode, "新录入覆盖防重");
+            }
             ex = new OperatingExpense();
             ex.setExpenseNo(genExpenseNo(bizDate));
             ex.setStatus("草稿");
@@ -301,15 +306,98 @@ public class OperatingExpenseService {
         return ex;
     }
 
-    /** 安全删除草稿或已作废费用单。 */
+    /**
+     * 一键安全删除费用单（支持草稿 / 已入账 / 已结清 / 已作废）：
+     * 若单据已入账，自动红冲对应凭证并软删，同步回退月报、经营利润与 2241 关联往来余额。
+     */
     @Transactional(rollbackFor = Exception.class)
     public void deleteDraft(Long id) {
         OperatingExpense ex = require(id);
-        if (!"草稿".equals(ex.getStatus()) && !"已作废".equals(ex.getStatus())) {
-            throw new BizException(400, "已入账费用单不可直接删除，请先执行「作废红冲」");
+        if (MODE_RELATED.equalsIgnoreCase(ex.getBearMode()) && nz(ex.getSettledAmount()).signum() > 0) {
+            throw new BizException(400, "费用单 " + ex.getExpenseNo() + " 已做过关联清账抵扣（已清 ¥" + ex.getSettledAmount() + "），不可删除");
+        }
+        if ("已入账".equals(ex.getStatus()) || "已结清".equals(ex.getStatus())) {
+            voucherService.reverseBySource("operating_expense", ex.getId(), "删除费用单自动红冲");
+            ex.setStatus("已作废");
         }
         ex.setIsDeleted(1);
         expenseMapper.updateById(ex);
+        auditLogService.record("删除运营费用", "operating_expense", ex.getId(), AuditLogService.EXECUTED,
+                "删除费用单 " + ex.getExpenseNo() + "（" + ex.getPeriod() + " " + ex.getCategory() + " ¥" + ex.getAmount() + "）");
+    }
+
+    /** 批量一键删除费用单（已入账自动红冲凭证）。 */
+    @Transactional(rollbackFor = Exception.class)
+    public int batchDelete(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            throw new BizException(400, "请先勾选需要删除的费用单");
+        }
+        int cnt = 0;
+        for (Long id : ids) {
+            if (id == null) continue;
+            deleteDraft(id);
+            cnt++;
+        }
+        return cnt;
+    }
+
+    /** 一键去重清理：对指定年份中同月同分类同口径超过 1 笔的重复记录，仅保留最新 1 笔，其余自动红冲删除。 */
+    @Transactional(rollbackFor = Exception.class)
+    public ExpenseDtos.DedupeResult dedupeDuplicates(Integer year) {
+        int y = year != null ? year : LocalDate.now().getYear();
+        List<OperatingExpense> all = expenseMapper.selectList(new LambdaQueryWrapper<OperatingExpense>()
+                .eq(OperatingExpense::getIsDeleted, 0)
+                .ne(OperatingExpense::getStatus, "已作废")
+                .likeRight(OperatingExpense::getPeriod, y + "-")
+                .orderByDesc(OperatingExpense::getId));
+        Map<String, List<OperatingExpense>> groups = new LinkedHashMap<>();
+        for (OperatingExpense ex : all) {
+            String key = ex.getPeriod() + "|" + ex.getCategory() + "|" + ex.getBearMode();
+            groups.computeIfAbsent(key, k -> new ArrayList<>()).add(ex);
+        }
+        ExpenseDtos.DedupeResult res = new ExpenseDtos.DedupeResult();
+        for (List<OperatingExpense> list : groups.values()) {
+            if (list.size() <= 1) continue;
+            res.setGroupsMerged(res.getGroupsMerged() + 1);
+            // 保留最新一条（优先已入账），其余全部自动红冲删除
+            list.sort((a, b) -> {
+                int pa = ("已入账".equals(a.getStatus()) || "已结清".equals(a.getStatus())) ? 1 : 0;
+                int pb = ("已入账".equals(b.getStatus()) || "已结清".equals(b.getStatus())) ? 1 : 0;
+                if (pa != pb) return Integer.compare(pb, pa);
+                return Long.compare(b.getId() == null ? 0 : b.getId(), a.getId() == null ? 0 : a.getId());
+            });
+            for (int i = 1; i < list.size(); i++) {
+                OperatingExpense dup = list.get(i);
+                if (MODE_RELATED.equalsIgnoreCase(dup.getBearMode()) && nz(dup.getSettledAmount()).signum() > 0) {
+                    continue;
+                }
+                deleteDraft(dup.getId());
+                res.setRemovedCount(res.getRemovedCount() + 1);
+                res.setRemovedAmount(scale2(res.getRemovedAmount().add(nz(dup.getAmount()))));
+            }
+        }
+        return res;
+    }
+
+    /** 清理同月同分类同口径下尚未清账的旧记录（已入账自动红冲凭证并软删），避免重复计算。 */
+    private void replaceExistingInSlot(String period, String category, String bearMode, String reason) {
+        List<OperatingExpense> existing = expenseMapper.selectList(new LambdaQueryWrapper<OperatingExpense>()
+                .eq(OperatingExpense::getIsDeleted, 0)
+                .eq(OperatingExpense::getPeriod, period)
+                .eq(OperatingExpense::getCategory, category)
+                .eq(OperatingExpense::getBearMode, bearMode)
+                .ne(OperatingExpense::getStatus, "已作废"));
+        for (OperatingExpense old : existing) {
+            if (MODE_RELATED.equalsIgnoreCase(old.getBearMode()) && nz(old.getSettledAmount()).signum() > 0) {
+                continue;
+            }
+            if ("已入账".equals(old.getStatus()) || "已结清".equals(old.getStatus())) {
+                voucherService.reverseBySource("operating_expense", old.getId(), reason);
+                old.setStatus("已作废");
+            }
+            old.setIsDeleted(1);
+            expenseMapper.updateById(old);
+        }
     }
 
     // ==================== 关联公司往来清账 / 分红抵扣（2241） ====================
@@ -522,6 +610,7 @@ public class OperatingExpenseService {
             sr.setAllocBasis(item.getAllocBasis());
             sr.setRemark(item.getRemark());
             sr.setConfirmNow(confirmNow);
+            sr.setOverwriteExisting(!Boolean.FALSE.equals(req.getOverwriteExisting()));
             OperatingExpense saved = save(sr);
             res.setCreatedCount(res.getCreatedCount() + 1);
             if ("已入账".equals(saved.getStatus()) || "已结清".equals(saved.getStatus())) {
@@ -589,6 +678,7 @@ public class OperatingExpenseService {
             sr.setAllocBasis(fullBasis);
             sr.setRemark(req.getRemark());
             sr.setConfirmNow(Boolean.TRUE.equals(req.getConfirmNow()));
+            sr.setOverwriteExisting(!Boolean.FALSE.equals(req.getOverwriteExisting()));
             OperatingExpense saved = save(sr);
             res.setCreatedCount(res.getCreatedCount() + 1);
             if ("已入账".equals(saved.getStatus()) || "已结清".equals(saved.getStatus())) {

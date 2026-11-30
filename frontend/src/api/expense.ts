@@ -105,6 +105,18 @@ export function deleteExpenseDraft(id: number): Promise<void> {
   return request.delete(`/rent/expenses/${id}`)
 }
 
+export function batchDeleteExpenses(ids: number[]): Promise<number> {
+  return request.post('/rent/expenses/batch-delete', { ids })
+}
+
+export function dedupeExpenses(year?: number): Promise<{
+  removedCount: number
+  removedAmount: number
+  groupsMerged: number
+}> {
+  return request.post('/rent/expenses/dedupe', null, { params: year ? { year } : undefined })
+}
+
 export function fetchRelatedSettlements(): Promise<RelatedSettlement[]> {
   return request.get('/rent/expenses/settlements')
 }

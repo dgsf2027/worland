@@ -66,12 +66,26 @@ public class OperatingExpenseController {
         return R.ok(service.voidExpense(id, req == null ? null : req.getReason()));
     }
 
-    @ApiOperation("删除草稿或已作废费用单")
+    @ApiOperation("一键删除费用单（支持草稿/已入账/已作废，已入账自动红冲凭证）")
     @RequireRole({"老板", "财务"})
     @DeleteMapping("/{id}")
     public R<Void> delete(@PathVariable Long id) {
         service.deleteDraft(id);
         return R.ok(null);
+    }
+
+    @ApiOperation("批量一键删除费用单（已入账自动红冲凭证）")
+    @RequireRole({"老板", "财务"})
+    @PostMapping("/batch-delete")
+    public R<Integer> batchDelete(@RequestBody ExpenseDtos.BatchDeleteRequest req) {
+        return R.ok(service.batchDelete(req == null ? null : req.getIds()));
+    }
+
+    @ApiOperation("一键清理同月同分类重复记录（保留最新 1 笔，其余自动红冲删除）")
+    @RequireRole({"老板", "财务"})
+    @PostMapping("/dedupe")
+    public R<ExpenseDtos.DedupeResult> dedupe(@RequestParam(required = false) Integer year) {
+        return R.ok(service.dedupeDuplicates(year));
     }
 
     @ApiOperation("关联公司分摊往来清账/分红抵扣记录")

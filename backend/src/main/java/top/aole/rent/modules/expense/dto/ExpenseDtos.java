@@ -26,6 +26,8 @@ public class ExpenseDtos {
         private String remark;
         /** 是否保存时立即确认入账（免二次点击） */
         private Boolean confirmNow;
+        /** 同月同分类同口径已存在时是否自动覆盖合并（防重复计算，默认 true） */
+        private Boolean overwriteExisting;
     }
 
     @Data
@@ -51,6 +53,8 @@ public class ExpenseDtos {
         private String bearMode;        // RELATED_ALLOC / COMPANY_PAID
         private String sourceParty;     // 分摊来源关联公司
         private Boolean confirmNow;     // 是否全部立即确认入账
+        /** 同月同分类已存在时自动覆盖合并（防重复计算，默认 true） */
+        private Boolean overwriteExisting;
         private List<BatchMonthItem> items = new ArrayList<>();
     }
 
@@ -65,6 +69,20 @@ public class ExpenseDtos {
         private String allocBasis;
         private String remark;
         private Boolean confirmNow;     // 是否拆月后立即全部确认入账
+        /** 同月同分类已存在时自动覆盖合并（防重复计算，默认 true） */
+        private Boolean overwriteExisting;
+    }
+
+    @Data
+    public static class BatchDeleteRequest {
+        private List<Long> ids = new ArrayList<>();
+    }
+
+    @Data
+    public static class DedupeResult {
+        private int removedCount;
+        private BigDecimal removedAmount = BigDecimal.ZERO;
+        private int groupsMerged;
     }
 
     @Data

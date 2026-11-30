@@ -241,4 +241,51 @@ class OperatingExpenseAndLedgerTest {
         assertEquals(1, mat.getRelatedByMonth().size());
         assertEquals("2026-01", mat.getRelatedByMonth().get(0).getPeriod());
     }
+
+    @Test
+    void overwriteExistingReversesOldDuplicateAndOneClickDeleteWorksOnPosted() {
+        OperatingExpense oldDup = new OperatingExpense();
+        oldDup.setId(50L);
+        oldDup.setExpenseNo("FY-202611-0001");
+        oldDup.setPeriod("2026-11");
+        oldDup.setCategory("财务代理记账费");
+        oldDup.setBearMode("RELATED_ALLOC");
+        oldDup.setAmount(new BigDecimal("4000.00"));
+        oldDup.setSettledAmount(BigDecimal.ZERO);
+        oldDup.setStatus("已入账");
+        oldDup.setIsDeleted(0);
+
+        // 验证一键删除已入账单据自动红冲凭证并软删
+        when(expenseMapper.selectById(50L)).thenReturn(oldDup);
+        service.deleteDraft(50L);
+        verify(voucherService).reverseBySource(eq("operating_expense"), eq(50L), anyString());
+        assertEquals(1, oldDup.getIsDeleted());
+        assertEquals("已作废", oldDup.getStatus());
+
+        // 验证一键去重：同月同分类 3 笔保留最新 1 笔，删掉其余 2 笔
+        OperatingExpense d1 = new OperatingExpense();
+        d1.setId(10L); d1.setExpenseNo("FY-1"); d1.setPeriod("2026-11"); d1.setCategory("IT技术咨询费");
+        d1.setBearMode("RELATED_ALLOC"); d1.setAmount(new BigDecimal("4000")); d1.setSettledAmount(BigDecimal.ZERO);
+        d1.setStatus("已入账"); d1.setIsDeleted(0);
+        OperatingExpense d2 = new OperatingExpense();
+        d2.setId(11L); d2.setExpenseNo("FY-2"); d2.setPeriod("2026-11"); d2.setCategory("IT技术咨询费");
+        d2.setBearMode("RELATED_ALLOC"); d2.setAmount(new BigDecimal("4000")); d2.setSettledAmount(BigDecimal.ZERO);
+        d2.setStatus("已入账"); d2.setIsDeleted(0);
+        OperatingExpense d3 = new OperatingExpense();
+        d3.setId(12L); d3.setExpenseNo("FY-3"); d3.setPeriod("2026-11"); d3.setCategory("IT技术咨询费");
+        d3.setBearMode("RELATED_ALLOC"); d3.setAmount(new BigDecimal("4000")); d3.setSettledAmount(BigDecimal.ZERO);
+        d3.setStatus("已入账"); d3.setIsDeleted(0);
+
+        when(expenseMapper.selectList(any())).thenReturn(Arrays.asList(d3, d2, d1));
+        when(expenseMapper.selectById(11L)).thenReturn(d2);
+        when(expenseMapper.selectById(10L)).thenReturn(d1);
+
+        ExpenseDtos.DedupeResult dr = service.dedupeDuplicates(2026);
+        assertEquals(1, dr.getGroupsMerged());
+        assertEquals(2, dr.getRemovedCount());
+        assertEquals(0, new BigDecimal("8000.00").compareTo(dr.getRemovedAmount()));
+        assertEquals(0, d3.getIsDeleted());
+        assertEquals(1, d2.getIsDeleted());
+        assertEquals(1, d1.getIsDeleted());
+    }
 }
