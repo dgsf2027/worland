@@ -92,4 +92,28 @@ public final class WorkbenchWaterlineDtos {
         private int cleanedCount;
         private List<String> details = new ArrayList<>();
     }
+
+    /** 今日一站式工作台行动卡（财务与经营每日 5 张高频直达卡 · P1） */
+    @Data
+    public static class ActionCards {
+        /** 1. 待核销银行流水 */
+        private int pendingBankTotal;
+        private int pendingBankIn;
+        private int pendingBankOut;
+        /** 2. 待开 3% 销项发票 */
+        private int pendingInvoiceCount;
+        private int overdueInvoiceCount;
+        private BigDecimal pendingInvoiceAmount = BigDecimal.ZERO;
+        /** 3. 近 7 天到期采购应付 & 已付未收 13% 进项票缺口 */
+        private int upcomingPayableCount;
+        private BigDecimal upcomingPayableAmount = BigDecimal.ZERO;
+        private BigDecimal paidNotInvoicedAmount = BigDecimal.ZERO;
+        /** 4. 当月运营费与关联分摊 */
+        private int expenseDraftCount;
+        private BigDecimal expensePeriodTotal = BigDecimal.ZERO;
+        private BigDecimal relatedPartyBalance = BigDecimal.ZERO;
+        /** 5. 待配采购合同项目 & 长短租资产提醒 */
+        private int projectsNeedingPc;
+        private int assetAlertCount;
+    }
 }

@@ -76,6 +76,9 @@ public class PurchaseContractService {
     private final ContractMapper rentContractMapper;
     private final CustomerMapper customerMapper;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private top.aole.rent.modules.project.mapper.ProjectMapper projectMapper;
+
     // ---------------- 合同 ----------------
 
     @Transactional(rollbackFor = Exception.class)
@@ -163,6 +166,27 @@ public class PurchaseContractService {
         }
         if (req.getProofFileIds() != null && !req.getProofFileIds().isEmpty()) {
             payProofService.bind(CONTRACT_BIZ, Collections.singletonList(c.getId()), "合同", req.getProofFileIds());
+        }
+        // 自动回写关联项目卡片的采购合同与供应商（一单到底联动 · P1）
+        if (c.getRentContractId() != null && projectMapper != null) {
+            List<top.aole.rent.modules.project.domain.Project> linkedProjects = projectMapper.selectList(
+                    new LambdaQueryWrapper<top.aole.rent.modules.project.domain.Project>()
+                            .eq(top.aole.rent.modules.project.domain.Project::getRentContractId, c.getRentContractId())
+                            .eq(top.aole.rent.modules.project.domain.Project::getIsDeleted, 0));
+            for (top.aole.rent.modules.project.domain.Project p : linkedProjects) {
+                boolean changed = false;
+                if (p.getPurchaseContractId() == null) {
+                    p.setPurchaseContractId(c.getId());
+                    changed = true;
+                }
+                if (p.getSupplierId() == null && c.getSupplierId() != null) {
+                    p.setSupplierId(c.getSupplierId());
+                    changed = true;
+                }
+                if (changed) {
+                    projectMapper.updateById(p);
+                }
+            }
         }
         auditLogService.record("采购合同创建", "purchase_contract", c.getId(), AuditLogService.EXECUTED,
                 c.getContractNo() + " 含税 " + total + " · " + req.getTerms().size() + " 个付款节点");
@@ -463,6 +487,93 @@ public class PurchaseContractService {
         auditLogService.record("采购合同付款", "purchase_contract", pcId, AuditLogService.EXECUTED,
                 c.getContractNo() + " 付 " + amount + " 于 " + paidDate + (serial == null ? "" : " 流水 " + serial)
                         + (settled.signum() > 0 ? " · 冲销关联采购单应付 " + settled : ""));
+        return p.getId();
+    }
+
+    /**
+     * 银行对账单支出流水自动核销付款（P1 双向对账专用）：
+     * 以网银流水本身作为银行凭证依据，免传手工回单图片，自动完成付款核销、凭证记账、应付冲销与状态结清。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Long payFromBankStatement(Long pcId, Long termId, BigDecimal rawAmount,
+                                     LocalDate paidDate, String bankSerial, String remark) {
+        PurchaseContract c = requireActive(pcId);
+        BigDecimal amount = money(rawAmount);
+        if (amount.signum() <= 0) {
+            throw new BizException(400, "付款金额须大于 0");
+        }
+        BigDecimal paidSoFar = paidTotal(pcId);
+        if (paidSoFar.add(amount).compareTo(c.getTotalAmount()) > 0) {
+            throw new BizException(400, "累计付款 " + paidSoFar.add(amount) + " 将超过合同总价 " + c.getTotalAmount());
+        }
+        String serial = blank(bankSerial) ? null : bankSerial.trim();
+        if (serial != null && paymentMapper.selectCount(new LambdaQueryWrapper<SupplierPayment>()
+                .eq(SupplierPayment::getBankSerial, serial)) > 0) {
+            throw new BizException(400, "银行流水号已登记过: " + serial);
+        }
+
+        List<PurchaseContractTerm> terms = terms(pcId);
+        Map<Long, BigDecimal> paidByTerm = paidByTerm(pcId);
+        Map<Long, BigDecimal> thisRound = new LinkedHashMap<>();
+
+        if (termId != null) {
+            PurchaseContractTerm target = terms.stream().filter(t -> t.getId().equals(termId)).findFirst().orElse(null);
+            if (target == null) {
+                throw new BizException(400, "目标付款节点不属于本合同: termId=" + termId);
+            }
+            BigDecimal rem = target.getAmount().subtract(paidByTerm.getOrDefault(termId, BigDecimal.ZERO));
+            if (rem.signum() <= 0) {
+                throw new BizException(400, "节点「" + target.getStageName() + "」已全部付清");
+            }
+            if (amount.compareTo(rem) <= 0) {
+                thisRound.put(termId, amount);
+            } else {
+                // 若单笔付款跨节点，优先冲销指定节点，余款自动顺延至后续未付节点
+                thisRound.put(termId, rem);
+                BigDecimal left = amount.subtract(rem);
+                for (PurchaseContractTerm t : terms) {
+                    if (t.getId().equals(termId) || left.signum() <= 0) continue;
+                    BigDecimal tRem = t.getAmount().subtract(paidByTerm.getOrDefault(t.getId(), BigDecimal.ZERO));
+                    if (tRem.signum() <= 0) continue;
+                    BigDecimal take = left.min(tRem);
+                    thisRound.put(t.getId(), take);
+                    left = left.subtract(take);
+                }
+            }
+        } else {
+            for (PcDtos.AllocInput ai : autoAlloc(terms, paidByTerm, amount)) {
+                thisRound.merge(ai.getTermId(), money(ai.getAmount()), BigDecimal::add);
+            }
+        }
+
+        LocalDate pDate = paidDate != null ? paidDate : LocalDate.now();
+        CurrentUser u = UserContext.require();
+        SupplierPayment p = new SupplierPayment();
+        p.setPcId(pcId);
+        p.setSupplierId(c.getSupplierId());
+        p.setAmount(amount);
+        p.setPaidDate(pDate);
+        p.setBankSerial(serial);
+        p.setStatus("有效");
+        p.setRemark(remark);
+        p.setCreateByName(u.getUserName());
+        paymentMapper.insert(p);
+
+        for (Map.Entry<Long, BigDecimal> e : thisRound.entrySet()) {
+            SupplierPaymentAlloc a = new SupplierPaymentAlloc();
+            a.setPaymentId(p.getId());
+            a.setTermId(e.getKey());
+            a.setAmount(e.getValue());
+            allocMapper.insert(a);
+        }
+        p.setVoucherId(voucherService.postSupplierPayment(p.getId(), amount, pDate,
+                "银行流水核销付款 " + c.getContractNo() + " " + amount + "元"));
+        paymentMapper.updateById(p);
+        BigDecimal settled = settlePayables(c, p.getId(), amount, pDate);
+        refreshStatus(c);
+        auditLogService.record("银行流水核销采购付款", "purchase_contract", pcId, AuditLogService.EXECUTED,
+                c.getContractNo() + " 付 " + amount + " 于 " + pDate + (serial == null ? "" : " 流水 " + serial)
+                        + (settled.signum() > 0 ? " · 冲销应付 " + settled : ""));
         return p.getId();
     }
 

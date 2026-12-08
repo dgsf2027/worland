@@ -109,11 +109,18 @@ public class AutomationController {
         return R.ok(bankReconcileService.list(matchStatus));
     }
 
-    @ApiOperation("可匹配的待收租金单候选列表")
+    @ApiOperation("可匹配的待收租金单候选列表（收款 IN）")
     @RequireRole({"老板", "财务"})
     @GetMapping("/bank-statements/unpaid-bills")
     public R<List<AutomationDtos.UnpaidBillOption>> unpaidBills() {
         return R.ok(bankReconcileService.listUnpaidBills());
+    }
+
+    @ApiOperation("可匹配的支出核销候选列表（付款 OUT：采购待付节点 + 草稿态实付运营费）")
+    @RequireRole({"老板", "财务"})
+    @GetMapping("/bank-statements/out-targets")
+    public R<List<AutomationDtos.OutTargetOption>> outTargets() {
+        return R.ok(bankReconcileService.listOutTargets());
     }
 
     @ApiOperation("上传银行流水 CSV/Excel 并自动智能匹配")
@@ -130,11 +137,15 @@ public class AutomationController {
         return R.ok(bankReconcileService.ingestAndMatch(rows));
     }
 
-    @ApiOperation("手工改绑某条银行流水的目标收租单")
+    @ApiOperation("手工改绑某条银行流水的目标业务单据（收租单 / 采购节点 / 实付运营费）")
     @RequireRole({"老板", "财务"})
     @PutMapping("/bank-statements/{id}/reassign")
     public R<BankStatement> reassign(@PathVariable Long id, @RequestBody AutomationDtos.ReassignRequest req) {
-        return R.ok(bankReconcileService.reassign(id, req == null ? null : req.getBillId()));
+        if (req == null) {
+            return R.ok(bankReconcileService.reassign(id, null, null));
+        }
+        Long targetId = req.getTargetId() != null ? req.getTargetId() : req.getBillId();
+        return R.ok(bankReconcileService.reassign(id, req.getMatchType(), targetId));
     }
 
     @ApiOperation("忽略某条非租金银行流水")

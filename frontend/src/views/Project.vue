@@ -25,6 +25,7 @@ import { fetchContracts, type ContractListItem } from '@/api/contract'
 import { fetchPurchaseContracts, type PcContract } from '@/api/purchaseContract'
 import { fetchAssets, type AssetListItem } from '@/api/asset'
 import { sessionRole } from '@/utils/session'
+import QuickPurchaseContractDialog, { type QuickPcSeed } from '@/components/QuickPurchaseContractDialog.vue'
 
 const router = useRouter()
 const isLp = computed(() => (sessionRole.value || '').toUpperCase() === 'LP')
@@ -70,6 +71,33 @@ async function loadList() {
 }
 
 const syncing = ref(false)
+const quickPcVisible = ref(false)
+const quickPcSeed = ref<QuickPcSeed | null>(null)
+
+function openQuickPcForProject(row: ProjectListItem | ProjectDetail) {
+  if (!row.rentContractId) {
+    ElMessage.warning('请先为该项目绑定租赁合同，再一键生成配套采购合同')
+    return
+  }
+  quickPcSeed.value = {
+    rentContractId: row.rentContractId,
+    rentContractNo: row.rentContractNo || `CT#${row.rentContractId}`,
+    customerName: row.customerName,
+    defaultAmount: (row as any).quotePrincipal || undefined,
+    defaultSupplierId: row.supplierId || undefined,
+    defaultWarrantyYears: (row as any).warrantyYears ?? 5,
+    defaultAddress: (row as any).deliveryAddress || undefined,
+    defaultContact: (row as any).deliveryContact || undefined,
+  }
+  quickPcVisible.value = true
+}
+
+async function onQuickPcCreated() {
+  await Promise.all([loadList(), loadOptions()])
+  if (drawerVisible.value && detail.value) {
+    await openDetail(detail.value.id)
+  }
+}
 async function handleSyncFromContracts() {
   syncing.value = true
   try {
@@ -439,9 +467,18 @@ onMounted(async () => {
           <div v-if="row.paybackPeriodNo" class="sub-line">第{{ row.paybackPeriodNo }}期回本</div>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="130" fixed="right">
+      <el-table-column label="操作" width="190" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" size="small" @click.stop="openDetail(row.id)">详情</el-button>
+          <el-button
+            v-if="canWrite && row.rentContractId && !row.purchaseContractId"
+            link
+            type="success"
+            size="small"
+            @click.stop="openQuickPcForProject(row)"
+          >
+            配采购合同
+          </el-button>
           <el-button v-if="canWrite" link type="danger" size="small" @click.stop="handleDeleteProject(row)">删除</el-button>
         </template>
       </el-table-column>
@@ -568,6 +605,7 @@ onMounted(async () => {
     </el-dialog>
 
     <!-- 项目全生命周期抽屉 -->
+    <QuickPurchaseContractDialog v-model="quickPcVisible" :seed="quickPcSeed" @created="onQuickPcCreated" />
     <el-drawer v-model="drawerVisible" :title="detail ? `${detail.projectNo} · ${detail.name}` : '项目详情'" size="78%">
       <div v-if="detail" v-loading="detailLoading" class="drawer-body">
         <!-- 顶部快捷联动栏 -->
@@ -589,8 +627,11 @@ onMounted(async () => {
           <el-button v-if="detail.rentContractId" size="small" type="primary" plain @click="router.push('/contract')">
             📄 租赁合同 {{ detail.rentContractNo }}
           </el-button>
-          <el-button v-if="detail.purchaseContractId" size="small" type="success" plain @click="router.push('/purchase-contract')">
+          <el-button v-if="detail.purchaseContractId" size="small" type="success" plain @click="router.push({ path: '/purchase-contract', query: { id: String(detail.purchaseContractId) } })">
             📑 采购合同 {{ detail.purchaseContractNo }}
+          </el-button>
+          <el-button v-else-if="canWrite && detail.rentContractId" size="small" type="success" @click="openQuickPcForProject(detail)">
+            📑 一键生成采购合同
           </el-button>
           <el-button size="small" @click="router.push('/rent')">🧾 收租开票</el-button>
           <el-button v-if="canWrite" size="small" type="danger" plain @click="handleDeleteProject()">🗑️ 删除项目</el-button>

@@ -100,6 +100,16 @@ export interface UnpaidBillOption {
   status: string
 }
 
+export interface OutTargetOption {
+  targetType: 'SUPPLIER_TERM' | 'OPERATING_EXPENSE'
+  targetId: number
+  bizNo: string
+  counterpartyName: string
+  label: string
+  dueDate?: string
+  remainingAmount: number
+}
+
 export function fetchAutomationRules(): Promise<AutomationRule[]> {
   return request.get('/rent/automation/rules')
 }
@@ -147,6 +157,10 @@ export function fetchUnpaidBillOptions(): Promise<UnpaidBillOption[]> {
   return request.get('/rent/automation/bank-statements/unpaid-bills')
 }
 
+export function fetchOutTargetOptions(): Promise<OutTargetOption[]> {
+  return request.get('/rent/automation/bank-statements/out-targets')
+}
+
 export function importBankStatementFile(file: File): Promise<{
   batchNo: string
   totalRows: number
@@ -174,8 +188,16 @@ export function submitManualBankStatements(rows: Record<string, any>[]): Promise
   return request.post('/rent/automation/bank-statements/manual', rows)
 }
 
-export function reassignBankStatement(id: number, billId: number | null): Promise<BankStatement> {
-  return request.put(`/rent/automation/bank-statements/${id}/reassign`, { billId })
+export function reassignBankStatement(
+  id: number,
+  targetId: number | null,
+  matchType?: 'RENT_BILL' | 'SUPPLIER_TERM' | 'OPERATING_EXPENSE',
+): Promise<BankStatement> {
+  return request.put(`/rent/automation/bank-statements/${id}/reassign`, {
+    billId: matchType === 'RENT_BILL' || !matchType ? targetId : null,
+    matchType,
+    targetId,
+  })
 }
 
 export function ignoreBankStatement(id: number): Promise<void> {

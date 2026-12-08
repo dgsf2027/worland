@@ -19,6 +19,8 @@ import { receiptPaymentBody, receiptPaymentError, type ReceiptPaymentDraft } fro
 import {
   deleteBizFile, downloadBizFile, fetchBizFiles, uploadBizFile, type ProjectFileItem,
 } from '@/api/project'
+import ModuleTabBar from '@/components/ModuleTabBar.vue'
+import { PURCHASE_MODULE_TABS } from '@/utils/moduleTabs'
 
 /** 采购合同:合同(含付款节点)→ 付款(银行流水+回单,可跨节点)→ 进项发票,三者互相对账。 */
 const list = ref<PcContract[]>([])
@@ -458,6 +460,7 @@ async function undoInvoice(id: number) {
 
 <template>
   <div class="page">
+    <ModuleTabBar :items="PURCHASE_MODULE_TABS" hint="日常采购付款与 13% 进项票以采购合同为主线，避免重复记应付" />
     <div class="head">
       <h3>采购合同 · 付款 · 进项发票</h3>
       <el-button type="primary" @click="openCreate">＋ 新建采购合同</el-button>

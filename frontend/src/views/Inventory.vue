@@ -19,6 +19,8 @@ import MovementForm from '@/components/inventory/MovementForm.vue'
 import AssetLocationDialog from '@/components/inventory/AssetLocationDialog.vue'
 import { validPoint } from '@/utils/assetLocation'
 import { printQrLabels, qrDataUrl } from '@/utils/qrLabel'
+import ModuleTabBar from '@/components/ModuleTabBar.vue'
+import { ASSET_MODULE_TABS } from '@/utils/moduleTabs'
 
 const route = useRoute()
 const router = useRouter()
@@ -33,8 +35,12 @@ if (MOVED_TABS.includes(String(route.query.tab))) {
 }
 
 const tab = ref<string>((route.query.tab as string) || 'overview')
+watch(() => route.query.tab, (qt) => {
+  const next = (qt as string) || 'overview'
+  if (next !== tab.value) tab.value = next
+})
 watch(tab, (t) => {
-  router.replace({ query: { ...route.query, tab: t } })
+  if (route.query.tab !== t) router.replace({ query: { ...route.query, tab: t } })
   loadTab(t)
 })
 
@@ -423,6 +429,7 @@ onMounted(() => {
 
 <template>
   <div class="inv">
+    <ModuleTabBar :items="ASSET_MODULE_TABS" hint="长租工程套装与库房短租物资统一资产中心" />
     <el-tabs v-model="tab">
       <!-- ============ 提醒与报表 ============ -->
       <el-tab-pane label="全公司资产全景与提醒" name="overview">

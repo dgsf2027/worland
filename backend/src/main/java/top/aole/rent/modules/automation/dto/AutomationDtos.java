@@ -98,6 +98,10 @@ public final class AutomationDtos {
     @Data
     public static class ReassignRequest {
         private Long billId;
+        /** 匹配类型：RENT_BILL / SUPPLIER_TERM / OPERATING_EXPENSE（默认 RENT_BILL 兼容旧调用） */
+        private String matchType;
+        /** 通用目标业务 ID（为空时回退使用 billId） */
+        private Long targetId;
     }
 
     @Data
@@ -118,5 +122,19 @@ public final class AutomationDtos {
         private LocalDate dueDate;
         private BigDecimal remainingAmount;
         private String status;
+    }
+
+    /** 银行支出流水（OUT）可核销候选：采购合同待付节点 / 草稿态公司实付运营费 */
+    @Data
+    public static class OutTargetOption {
+        /** SUPPLIER_TERM / OPERATING_EXPENSE */
+        private String targetType;
+        /** termId 或 expenseId */
+        private Long targetId;
+        private String bizNo;
+        private String counterpartyName;
+        private String label;
+        private LocalDate dueDate;
+        private BigDecimal remainingAmount;
     }
 }

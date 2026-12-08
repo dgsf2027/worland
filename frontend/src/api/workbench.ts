@@ -96,6 +96,23 @@ export interface CleanupResult {
   details: string[]
 }
 
+export interface ActionCards {
+  pendingBankTotal: number
+  pendingBankIn: number
+  pendingBankOut: number
+  pendingInvoiceCount: number
+  overdueInvoiceCount: number
+  pendingInvoiceAmount: number
+  upcomingPayableCount: number
+  upcomingPayableAmount: number
+  paidNotInvoicedAmount: number
+  expenseDraftCount: number
+  expensePeriodTotal: number
+  relatedPartyBalance: number
+  projectsNeedingPc: number
+  assetAlertCount: number
+}
+
 export function fetchWorkbench(): Promise<Workbench> {
   return request.get('/rent/workbench')
 }
@@ -116,4 +133,8 @@ export function fetchDataHealth(): Promise<DataHealth> {
 
 export function cleanStaleTasks(): Promise<CleanupResult> {
   return request.post('/rent/workbench/data-health/clean-stale-tasks')
+}
+
+export function fetchActionCards(): Promise<ActionCards> {
+  return request.get('/rent/workbench/action-cards')
 }

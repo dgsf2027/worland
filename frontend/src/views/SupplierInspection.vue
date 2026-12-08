@@ -13,6 +13,8 @@ import PhotoGallery from '@/components/PhotoGallery.vue'
 import { sessionRole } from '@/utils/session'
 import { LICENSE_ACCEPT, recognizeBusinessLicense } from '@/utils/businessLicenseOcr'
 import { LICENSE_FIELDS, applyLicenseFields, type LicenseField, type LicenseFields } from '@/utils/businessLicenseParse'
+import ModuleTabBar from '@/components/ModuleTabBar.vue'
+import { SUPPLIER_MODULE_TABS } from '@/utils/moduleTabs'
 
 const router = useRouter()
 const canReview = computed(() => sessionRole.value === '供应链' || sessionRole.value === '老板')
@@ -376,6 +378,7 @@ onMounted(loadList)
 
 <template>
   <div class="page">
+    <ModuleTabBar :items="SUPPLIER_MODULE_TABS" hint="考察合格自动入库至供应商档案" />
     <div class="sub">
       列表按「序号」排序，字段与《厂家考察汇总表》（0916 版，含公司业务范围、业绩、社保员工、产品图片、考察观后感）一致。<b>合格</b>自动列入「供应商 · 上游」并关联；<b>不合格</b>不列入、不关联。
       可「导出」为表格，修改后「导入」回系统自动更新。

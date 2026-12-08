@@ -15,6 +15,8 @@ import { fetchContracts, fetchContractPaymentTerms, type ContractListItem,
   type ContractPaymentTermView } from '@/api/contract'
 import ProofUploader from '@/components/payproof/ProofUploader.vue'
 import ProofViewer from '@/components/payproof/ProofViewer.vue'
+import ModuleTabBar from '@/components/ModuleTabBar.vue'
+import { PURCHASE_MODULE_TABS } from '@/utils/moduleTabs'
 
 const route = useRoute()
 const router = useRouter()
@@ -408,6 +410,7 @@ onMounted(() => {
 
 <template>
   <div>
+    <ModuleTabBar :items="PURCHASE_MODULE_TABS" hint="日常采购付款与 13% 进项票以采购合同为主线，按单入库仅用于逐件采购入库明细" />
     <el-alert type="info" :closable="false" show-icon style="margin-bottom:12px"
       title="支持「先签约后采购」与「先采购后补绑租赁合同」两种场景；按付款方式生成全部阶段应付，验收/审核通过后自动兑现月结账期并起算质保期。成本对 GP/LP 打码 🔒。" />
     <el-tabs v-model="activeTab">

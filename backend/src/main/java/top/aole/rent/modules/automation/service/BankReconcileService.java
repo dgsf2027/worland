@@ -9,6 +9,7 @@ import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -25,6 +26,21 @@ import top.aole.rent.modules.contract.domain.Contract;
 import top.aole.rent.modules.contract.mapper.ContractMapper;
 import top.aole.rent.modules.customer.domain.Customer;
 import top.aole.rent.modules.customer.mapper.CustomerMapper;
+import top.aole.rent.modules.expense.domain.OperatingExpense;
+import top.aole.rent.modules.expense.dto.ExpenseDtos;
+import top.aole.rent.modules.expense.mapper.OperatingExpenseMapper;
+import top.aole.rent.modules.expense.service.OperatingExpenseService;
+import top.aole.rent.modules.pcontract.domain.PurchaseContract;
+import top.aole.rent.modules.pcontract.domain.PurchaseContractTerm;
+import top.aole.rent.modules.pcontract.domain.SupplierPayment;
+import top.aole.rent.modules.pcontract.domain.SupplierPaymentAlloc;
+import top.aole.rent.modules.pcontract.mapper.PurchaseContractMapper;
+import top.aole.rent.modules.pcontract.mapper.PurchaseContractTermMapper;
+import top.aole.rent.modules.pcontract.mapper.SupplierPaymentAllocMapper;
+import top.aole.rent.modules.pcontract.mapper.SupplierPaymentMapper;
+import top.aole.rent.modules.pcontract.service.PurchaseContractService;
+import top.aole.rent.modules.supplier.domain.Supplier;
+import top.aole.rent.modules.supplier.mapper.SupplierMapper;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -61,6 +77,23 @@ public class BankReconcileService {
     private final RentBillService rentBillService;
     private final AuditLogService auditLogService;
 
+    @Autowired(required = false)
+    private PurchaseContractMapper pcMapper;
+    @Autowired(required = false)
+    private PurchaseContractTermMapper pcTermMapper;
+    @Autowired(required = false)
+    private SupplierPaymentMapper supplierPaymentMapper;
+    @Autowired(required = false)
+    private SupplierPaymentAllocMapper supplierPaymentAllocMapper;
+    @Autowired(required = false)
+    private SupplierMapper supplierMapper;
+    @Autowired(required = false)
+    private PurchaseContractService purchaseContractService;
+    @Autowired(required = false)
+    private OperatingExpenseMapper operatingExpenseMapper;
+    @Autowired(required = false)
+    private OperatingExpenseService operatingExpenseService;
+
     public List<BankStatement> list(String matchStatus) {
         return statementMapper.selectList(new LambdaQueryWrapper<BankStatement>()
                 .eq(BankStatement::getIsDeleted, 0)
@@ -91,6 +124,65 @@ public class BankReconcileService {
             o.setRemainingAmount(rem);
             o.setStatus(b.getStatus());
             out.add(o);
+        }
+        return out;
+    }
+
+    /** 列出所有可核销的支出候选（OUT：采购合同待付节点 + 草稿态本司实付运营费）。 */
+    public List<AutomationDtos.OutTargetOption> listOutTargets() {
+        List<AutomationDtos.OutTargetOption> out = new ArrayList<>();
+        if (pcMapper != null && pcTermMapper != null) {
+            List<PurchaseContract> pcs = pcMapper.selectList(new LambdaQueryWrapper<PurchaseContract>()
+                    .ne(PurchaseContract::getStatus, "作废"));
+            Map<Long, PurchaseContract> pcMap = new HashMap<>();
+            for (PurchaseContract pc : pcs) pcMap.put(pc.getId(), pc);
+            if (!pcMap.isEmpty()) {
+                Map<Long, Supplier> supMap = loadSupplierMap();
+                Map<Long, BigDecimal> paidByTerm = loadValidPaidByTerm();
+                List<PurchaseContractTerm> terms = pcTermMapper.selectList(new LambdaQueryWrapper<PurchaseContractTerm>()
+                        .in(PurchaseContractTerm::getPcId, pcMap.keySet())
+                        .orderByAsc(PurchaseContractTerm::getDueDate)
+                        .orderByAsc(PurchaseContractTerm::getSortNo));
+                for (PurchaseContractTerm t : terms) {
+                    PurchaseContract pc = pcMap.get(t.getPcId());
+                    if (pc == null || t.getAmount() == null) continue;
+                    BigDecimal paid = paidByTerm.getOrDefault(t.getId(), BigDecimal.ZERO);
+                    BigDecimal rem = t.getAmount().subtract(paid).setScale(2, RoundingMode.HALF_UP);
+                    if (rem.signum() <= 0) continue;
+                    Supplier sup = pc.getSupplierId() == null ? null : supMap.get(pc.getSupplierId());
+                    String supName = sup != null ? sup.getName() : "供应商#" + pc.getSupplierId();
+                    AutomationDtos.OutTargetOption opt = new AutomationDtos.OutTargetOption();
+                    opt.setTargetType("SUPPLIER_TERM");
+                    opt.setTargetId(t.getId());
+                    opt.setBizNo(pc.getContractNo() + " · " + t.getStageName());
+                    opt.setCounterpartyName(supName);
+                    opt.setDueDate(t.getDueDate());
+                    opt.setRemainingAmount(rem);
+                    opt.setLabel("[采购付款] " + pc.getContractNo() + " · " + t.getStageName()
+                            + " · " + supName + " · 待付 ¥" + rem);
+                    out.add(opt);
+                }
+            }
+        }
+        if (operatingExpenseMapper != null) {
+            List<OperatingExpense> drafts = operatingExpenseMapper.selectList(new LambdaQueryWrapper<OperatingExpense>()
+                    .eq(OperatingExpense::getIsDeleted, 0)
+                    .eq(OperatingExpense::getBearMode, "COMPANY_PAID")
+                    .eq(OperatingExpense::getStatus, "草稿")
+                    .orderByDesc(OperatingExpense::getBizDate));
+            for (OperatingExpense ex : drafts) {
+                if (ex.getAmount() == null || ex.getAmount().signum() <= 0) continue;
+                AutomationDtos.OutTargetOption opt = new AutomationDtos.OutTargetOption();
+                opt.setTargetType("OPERATING_EXPENSE");
+                opt.setTargetId(ex.getId());
+                opt.setBizNo(ex.getExpenseNo());
+                opt.setCounterpartyName(ex.getSourceParty() != null ? ex.getSourceParty() : ex.getCategory());
+                opt.setDueDate(ex.getBizDate());
+                opt.setRemainingAmount(ex.getAmount().setScale(2, RoundingMode.HALF_UP));
+                opt.setLabel("[运营实付] " + ex.getExpenseNo() + " · " + ex.getCategory()
+                        + "（" + ex.getPeriod() + "）· ¥" + opt.getRemainingAmount());
+                out.add(opt);
+            }
         }
         return out;
     }
@@ -130,6 +222,7 @@ public class BankReconcileService {
         List<RentBill> candidates = loadCandidateBills();
         Map<Long, Contract> ctMap = loadContractMap();
         Map<Long, Customer> custMap = loadCustomerMap();
+        List<AutomationDtos.OutTargetOption> outCandidates = listOutTargets();
 
         AutomationDtos.ImportResult res = new AutomationDtos.ImportResult();
         res.setBatchNo(batchNo);
@@ -162,10 +255,7 @@ public class BankReconcileService {
             if ("IN".equals(st.getDirection())) {
                 applySmartMatch(st, candidates, ctMap, custMap);
             } else {
-                st.setMatchStatus("已忽略");
-                st.setMatchType("NONE");
-                st.setConfidence(0);
-                st.setMatchReason("支出流水暂不参与收租自动核销");
+                applyOutboundSmartMatch(st, outCandidates);
             }
             statementMapper.insert(st);
             res.setImportedRows(res.getImportedRows() + 1);
@@ -175,14 +265,20 @@ public class BankReconcileService {
         return res;
     }
 
-    /** 手工调整某条银行流水对应的目标收租单。 */
+    /** 兼容旧调用：手工调整收租单目标。 */
     @Transactional
     public BankStatement reassign(Long statementId, Long billId) {
+        return reassign(statementId, "RENT_BILL", billId);
+    }
+
+    /** 手工调整某条银行流水对应的目标单据（支持收款 RENT_BILL + 付款 SUPPLIER_TERM / OPERATING_EXPENSE）。 */
+    @Transactional
+    public BankStatement reassign(Long statementId, String matchType, Long targetId) {
         BankStatement st = requireStatement(statementId);
         if ("已核销".equals(st.getMatchStatus())) {
             throw new BizException(400, "该流水已核销，不可改绑");
         }
-        if (billId == null) {
+        if (targetId == null) {
             st.setMatchStatus("未匹配");
             st.setMatchType("NONE");
             st.setMatchedBizId(null);
@@ -193,7 +289,52 @@ public class BankReconcileService {
             statementMapper.updateById(st);
             return st;
         }
-        RentBill b = rentBillMapper.selectById(billId);
+        String type = (matchType == null || matchType.trim().isEmpty())
+                ? ("OUT".equals(st.getDirection()) ? "SUPPLIER_TERM" : "RENT_BILL")
+                : matchType.trim().toUpperCase(Locale.ROOT);
+
+        if ("SUPPLIER_TERM".equals(type)) {
+            if (pcTermMapper == null || pcMapper == null) {
+                throw new BizException(400, "采购合同模块未启用");
+            }
+            PurchaseContractTerm term = pcTermMapper.selectById(targetId);
+            if (term == null) {
+                throw new BizException(404, "目标采购付款节点不存在");
+            }
+            PurchaseContract pc = pcMapper.selectById(term.getPcId());
+            Supplier sup = (pc != null && pc.getSupplierId() != null && supplierMapper != null)
+                    ? supplierMapper.selectById(pc.getSupplierId()) : null;
+            st.setMatchStatus("已匹配");
+            st.setMatchType("SUPPLIER_TERM");
+            st.setMatchedBizId(term.getId());
+            st.setMatchedBizNo((pc != null ? pc.getContractNo() : "PC#" + term.getPcId()) + " · " + term.getStageName());
+            st.setMatchedCustomer(sup != null ? sup.getName() : null);
+            st.setConfidence(100);
+            st.setMatchReason("财务手工指定匹配采购节点 " + st.getMatchedBizNo());
+            statementMapper.updateById(st);
+            return st;
+        }
+
+        if ("OPERATING_EXPENSE".equals(type)) {
+            if (operatingExpenseMapper == null) {
+                throw new BizException(400, "运营费用模块未启用");
+            }
+            OperatingExpense ex = operatingExpenseMapper.selectById(targetId);
+            if (ex == null || Integer.valueOf(1).equals(ex.getIsDeleted())) {
+                throw new BizException(404, "目标运营费用单不存在");
+            }
+            st.setMatchStatus("已匹配");
+            st.setMatchType("OPERATING_EXPENSE");
+            st.setMatchedBizId(ex.getId());
+            st.setMatchedBizNo(ex.getExpenseNo());
+            st.setMatchedCustomer(ex.getCategory() + (ex.getSourceParty() != null ? " · " + ex.getSourceParty() : ""));
+            st.setConfidence(100);
+            st.setMatchReason("财务手工指定匹配运营实付单 " + ex.getExpenseNo());
+            statementMapper.updateById(st);
+            return st;
+        }
+
+        RentBill b = rentBillMapper.selectById(targetId);
         if (b == null || Integer.valueOf(1).equals(b.getIsDeleted())) {
             throw new BizException(404, "目标收租单不存在");
         }
@@ -243,20 +384,45 @@ public class BankReconcileService {
                 res.getMessages().add("流水#" + id + " 已核销(跳过)");
                 continue;
             }
-            if (!"RENT_BILL".equals(st.getMatchType()) || st.getMatchedBizId() == null) {
+            if (st.getMatchedBizId() == null || "NONE".equals(st.getMatchType()) || st.getMatchType() == null) {
                 res.setFailed(res.getFailed() + 1);
-                res.getMessages().add("流水#" + id + " 尚未匹配到收租单");
+                res.getMessages().add("流水#" + id + " 尚未匹配到目标业务单据");
                 continue;
             }
             try {
-                rentBillService.matchFromBankStatement(st.getMatchedBizId(), st.getAmount(), st.getBankSerial(),
-                        "银行流水自动核销(" + (st.getCounterpartyName() == null ? "" : st.getCounterpartyName()) + ")");
+                if ("RENT_BILL".equals(st.getMatchType())) {
+                    rentBillService.matchFromBankStatement(st.getMatchedBizId(), st.getAmount(), st.getBankSerial(),
+                            "银行流水自动核销(" + (st.getCounterpartyName() == null ? "" : st.getCounterpartyName()) + ")");
+                } else if ("SUPPLIER_TERM".equals(st.getMatchType())) {
+                    if (purchaseContractService == null || pcTermMapper == null) {
+                        throw new BizException(400, "采购付款服务未启用");
+                    }
+                    PurchaseContractTerm term = pcTermMapper.selectById(st.getMatchedBizId());
+                    if (term == null) {
+                        throw new BizException(404, "目标采购付款节点不存在: id=" + st.getMatchedBizId());
+                    }
+                    purchaseContractService.payFromBankStatement(term.getPcId(), term.getId(), st.getAmount(),
+                            st.getTxDate(), st.getBankSerial(),
+                            "银行流水自动核销付款(" + (st.getCounterpartyName() == null ? "" : st.getCounterpartyName()) + ")");
+                } else if ("OPERATING_EXPENSE".equals(st.getMatchType())) {
+                    if (operatingExpenseService == null) {
+                        throw new BizException(400, "运营费用服务未启用");
+                    }
+                    ExpenseDtos.ConfirmRequest cr = new ExpenseDtos.ConfirmRequest();
+                    cr.setAmount(st.getAmount());
+                    cr.setBizDate(st.getTxDate());
+                    cr.setRemark("银行流水自动核销实付" + (st.getBankSerial() != null ? " " + st.getBankSerial() : ""));
+                    operatingExpenseService.confirmPost(st.getMatchedBizId(), cr);
+                } else {
+                    throw new BizException(400, "不支持的匹配类型: " + st.getMatchType());
+                }
                 st.setMatchStatus("已核销");
                 st.setReconciledAt(LocalDateTime.now());
                 st.setOperatorName(operator);
                 statementMapper.updateById(st);
                 res.setSucceeded(res.getSucceeded() + 1);
-                res.getMessages().add("✓ " + st.getMatchedBizNo() + " 已自动核销 ¥" + st.getAmount());
+                String dirPrefix = "OUT".equals(st.getDirection()) ? "已自动付款核销 ¥" : "已自动收租核销 ¥";
+                res.getMessages().add("✓ " + st.getMatchedBizNo() + " " + dirPrefix + st.getAmount());
             } catch (Exception e) {
                 res.setFailed(res.getFailed() + 1);
                 res.getMessages().add("✗ 流水#" + id + "（" + st.getMatchedBizNo() + "）：" + e.getMessage());
@@ -350,6 +516,88 @@ public class BankReconcileService {
         }
     }
 
+    /** 支出流水（OUT）智能匹配：优先匹配采购合同待付节点（40/30/30），其次匹配草稿态本司实付运营费。 */
+    void applyOutboundSmartMatch(BankStatement st, List<AutomationDtos.OutTargetOption> candidates) {
+        String cp = norm(st.getCounterpartyName());
+        String memo = norm(st.getMemo());
+        BigDecimal amt = st.getAmount();
+
+        AutomationDtos.OutTargetOption best = null;
+        int bestScore = 0;
+        String bestReason = "未找到匹配待付采购节点或实付运营费（可手工指定或忽略）";
+
+        int exactAmtCount = 0;
+        for (AutomationDtos.OutTargetOption opt : candidates) {
+            if (opt.getRemainingAmount() != null && opt.getRemainingAmount().compareTo(amt) == 0) {
+                exactAmtCount++;
+            }
+        }
+
+        for (AutomationDtos.OutTargetOption opt : candidates) {
+            if (opt.getRemainingAmount() == null || opt.getRemainingAmount().signum() <= 0) continue;
+            // 单笔支出若大于单节点剩余额，仍允许当该供应商命中时给低置信度提示；精准匹配要求 <= 剩余额
+            boolean exactAmt = opt.getRemainingAmount().compareTo(amt) == 0;
+            String party = norm(opt.getCounterpartyName());
+            String bizPrefix = opt.getBizNo() != null && opt.getBizNo().contains(" · ")
+                    ? norm(opt.getBizNo().substring(0, opt.getBizNo().indexOf(" · ")))
+                    : norm(opt.getBizNo());
+
+            boolean hitNo = !bizPrefix.isEmpty() && !memo.isEmpty() && memo.contains(bizPrefix);
+            boolean hitParty = !party.isEmpty()
+                    && ((!cp.isEmpty() && (cp.contains(party) || party.contains(cp)))
+                    || (!memo.isEmpty() && memo.contains(party)));
+
+            int score = 0;
+            String reason = null;
+            if ("SUPPLIER_TERM".equals(opt.getTargetType())) {
+                if (hitNo && exactAmt) {
+                    score = 99;
+                    reason = "摘要命中采购合同号 + 节点金额精确一致";
+                } else if (hitParty && exactAmt) {
+                    score = 95;
+                    reason = "收款方命中供应商「" + opt.getCounterpartyName() + "」+ 节点金额精确一致";
+                } else if (hitNo && amt.compareTo(opt.getRemainingAmount()) <= 0) {
+                    score = 90;
+                    reason = "摘要命中采购合同号（部分付款，节点待付 ¥" + opt.getRemainingAmount() + "）";
+                } else if (hitParty && amt.compareTo(opt.getRemainingAmount()) <= 0) {
+                    score = 85;
+                    reason = "收款方命中供应商「" + opt.getCounterpartyName() + "」（待付 ¥" + opt.getRemainingAmount() + "）";
+                } else if (exactAmt && exactAmtCount == 1) {
+                    score = 75;
+                    reason = "支出金额唯一命中采购待付节点，请核对收款供应商";
+                }
+            } else if ("OPERATING_EXPENSE".equals(opt.getTargetType())) {
+                if (hitParty && exactAmt) {
+                    score = 92;
+                    reason = "命中公司实付运营费草稿「" + opt.getBizNo() + "」+ 金额一致";
+                } else if (exactAmt && exactAmtCount == 1) {
+                    score = 78;
+                    reason = "支出金额唯一命中运营费草稿「" + opt.getBizNo() + "」";
+                }
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = opt;
+                bestReason = reason;
+            }
+        }
+
+        if (best != null && bestScore >= 75) {
+            st.setMatchStatus(bestScore >= 90 ? "已匹配" : "待确认");
+            st.setMatchType(best.getTargetType());
+            st.setMatchedBizId(best.getTargetId());
+            st.setMatchedBizNo(best.getBizNo());
+            st.setMatchedCustomer(best.getCounterpartyName());
+            st.setConfidence(bestScore);
+            st.setMatchReason(bestReason);
+        } else {
+            st.setMatchStatus("未匹配");
+            st.setMatchType("NONE");
+            st.setConfidence(0);
+            st.setMatchReason(bestReason);
+        }
+    }
+
     // ============ CSV / Excel 解析 ============
 
     private static Integer extractPeriodHint(String rawMemo) {
@@ -405,31 +653,45 @@ public class BankReconcileService {
         }
         String[] header = table.get(0);
         int dateIdx = findCol(header, "日期", "时间", "date");
-        int cpIdx = findCol(header, "对方", "户名", "付款人", "客户", "counterparty", "name");
-        int amtIdx = findCol(header, "贷方", "收入", "转入", "收款", "金额", "amount");
+        int cpIdx = findCol(header, "对方", "户名", "付款人", "收款人", "客户", "counterparty", "name");
+        int inAmtIdx = findCol(header, "贷方", "收入", "转入", "收款", "credit");
+        int outAmtIdx = findCol(header, "借方", "支出", "转出", "付款", "debit");
+        int amtIdx = inAmtIdx >= 0 ? inAmtIdx : findCol(header, "金额", "amount");
         int dirIdx = findCol(header, "方向", "收支", "借贷", "direction");
         int serialIdx = findCol(header, "流水", "凭证号", "交易号", "serial");
         int memoIdx = findCol(header, "摘要", "备注", "附言", "用途", "memo");
-        if (amtIdx < 0) {
-            throw new BizException(400, "未在表头找到「金额/收入/贷方」列，请检查模板");
+        if (amtIdx < 0 && outAmtIdx < 0) {
+            throw new BizException(400, "未在表头找到「金额/收入/支出/借贷方」列，请检查模板");
         }
 
         List<AutomationDtos.ManualStatementInput> out = new ArrayList<>();
         for (int i = 1; i < table.size(); i++) {
             String[] r = table.get(i);
-            BigDecimal amt = parseMoney(cell(r, amtIdx));
-            if (amt == null || amt.signum() == 0) continue;
+            BigDecimal inVal = amtIdx >= 0 ? parseMoney(cell(r, amtIdx)) : null;
+            BigDecimal outVal = (outAmtIdx >= 0 && outAmtIdx != amtIdx) ? parseMoney(cell(r, outAmtIdx)) : null;
+
+            BigDecimal amt;
+            String dir;
+            if (outVal != null && outVal.signum() != 0 && (inVal == null || inVal.signum() == 0)) {
+                amt = outVal.abs();
+                dir = "OUT";
+            } else if (inVal != null && inVal.signum() != 0) {
+                String dirVal = cell(r, dirIdx);
+                if (inVal.signum() < 0 || dirVal.contains("支") || dirVal.contains("借") || dirVal.contains("付") || "OUT".equalsIgnoreCase(dirVal)) {
+                    dir = "OUT";
+                    amt = inVal.abs();
+                } else {
+                    dir = "IN";
+                    amt = inVal.abs();
+                }
+            } else {
+                continue;
+            }
             AutomationDtos.ManualStatementInput in = new AutomationDtos.ManualStatementInput();
             in.setTxDate(parseDate(cell(r, dateIdx)));
             in.setCounterpartyName(cell(r, cpIdx));
-            String dirVal = cell(r, dirIdx);
-            if (amt.signum() < 0 || dirVal.contains("支") || dirVal.contains("借") || dirVal.contains("付") || "OUT".equalsIgnoreCase(dirVal)) {
-                in.setDirection("OUT");
-                in.setAmount(amt.abs());
-            } else {
-                in.setDirection("IN");
-                in.setAmount(amt.abs());
-            }
+            in.setDirection(dir);
+            in.setAmount(amt);
             in.setBankSerial(cell(r, serialIdx));
             in.setMemo(cell(r, memoIdx));
             out.add(in);
@@ -517,6 +779,35 @@ public class BankReconcileService {
         Map<Long, Customer> m = new HashMap<>();
         for (Customer c : customerMapper.selectList(new LambdaQueryWrapper<Customer>().eq(Customer::getIsDeleted, 0))) {
             m.put(c.getId(), c);
+        }
+        return m;
+    }
+
+    private Map<Long, Supplier> loadSupplierMap() {
+        Map<Long, Supplier> m = new HashMap<>();
+        if (supplierMapper == null) return m;
+        for (Supplier s : supplierMapper.selectList(new LambdaQueryWrapper<Supplier>().eq(Supplier::getIsDeleted, 0))) {
+            m.put(s.getId(), s);
+        }
+        return m;
+    }
+
+    private Map<Long, BigDecimal> loadValidPaidByTerm() {
+        Map<Long, BigDecimal> m = new HashMap<>();
+        if (supplierPaymentAllocMapper == null) return m;
+        java.util.Set<Long> validPaymentIds = null;
+        if (supplierPaymentMapper != null) {
+            validPaymentIds = new java.util.HashSet<>();
+            for (SupplierPayment p : supplierPaymentMapper.selectList(new LambdaQueryWrapper<SupplierPayment>()
+                    .eq(SupplierPayment::getStatus, "有效"))) {
+                validPaymentIds.add(p.getId());
+            }
+            if (validPaymentIds.isEmpty()) return m;
+        }
+        for (SupplierPaymentAlloc a : supplierPaymentAllocMapper.selectList(null)) {
+            if (a.getTermId() == null || a.getAmount() == null) continue;
+            if (validPaymentIds != null && !validPaymentIds.contains(a.getPaymentId())) continue;
+            m.merge(a.getTermId(), a.getAmount(), BigDecimal::add);
         }
         return m;
     }

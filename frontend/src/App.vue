@@ -14,14 +14,28 @@ const displayName = sessionDisplayName
 const current = sessionRole
 const isLp = computed(() => (current.value || '').toUpperCase() === 'LP')
 const isFinance = computed(() => (current.value || '') === '财务')
+const isBossOrAdmin = computed(() => ['老板', '管理员'].includes(current.value || ''))
+
+// 合并同类入口后的高亮映射（旧书签与深链接 100% 保留兼容）
+const activeMenu = computed(() => {
+  if (route.path === '/asset') return '/inventory'
+  if (route.path === '/supplier-inspection') return '/supplier'
+  if (route.path === '/purchase') return '/purchase-contract'
+  return route.path
+})
 
 const defaultOpenedMenus = computed(() => {
-  const open = new Set<string>(['deal'])
-  if (isFinance.value) open.add('finance')
-  const p = route.path
-  if (['/asset', '/supplier', '/supplier-inspection', '/inventory', '/service'].includes(p)) open.add('supply')
-  if (['/cashflow', '/voucher', '/expense', '/monthly'].includes(p)) open.add('finance')
-  if (['/task', '/roster', '/bi-pdca', '/automation', '/import'].includes(p)) open.add('admin')
+  const open = new Set<string>()
+  const p = activeMenu.value
+  if (isFinance.value) {
+    open.add('finance')
+  } else {
+    open.add('deal')
+    if (isBossOrAdmin.value) open.add('finance')
+  }
+  if (['/purchase-contract', '/inventory', '/supplier', '/service'].includes(p)) open.add('supply')
+  if (['/automation', '/expense', '/cashflow', '/voucher', '/monthly'].includes(p)) open.add('finance')
+  if (['/task', '/roster', '/bi-pdca', '/import'].includes(p)) open.add('admin')
   return Array.from(open)
 })
 
@@ -64,7 +78,7 @@ const buildTip = `分支 ${build.branch} · 构建于 ${fmtTime(build.buildTime)
       <div class="brand">
         <BrandLockup variant="stack" :size="20" en-tracking="tight" />
       </div>
-      <el-menu :default-active="route.path" :default-openeds="defaultOpenedMenus" router>
+      <el-menu :default-active="activeMenu" :default-openeds="defaultOpenedMenus" router>
         <el-menu-item index="/workbench">🏠 经营驾驶舱</el-menu-item>
 
         <!-- LP 投资人极简菜单 -->
@@ -73,7 +87,38 @@ const buildTip = `分支 ${build.branch} · 构建于 ${fmtTime(build.buildTime)
           <el-menu-item index="/monthly">📑 月度经营报表</el-menu-item>
         </template>
 
-        <!-- 经营角色 4 大清晰业务分组（按真实签单→采购→收租→核算动线排列） -->
+        <!-- 财务极简菜单（高频财务与对账置顶，业务台账按需展开） -->
+        <template v-else-if="isFinance">
+          <el-sub-menu index="finance">
+            <template #title><span>💰 财务与自动化对账</span></template>
+            <el-menu-item index="/automation">⚡ 银行对账与自动化</el-menu-item>
+            <el-menu-item index="/rent">🧾 收租与销项开票</el-menu-item>
+            <el-menu-item index="/purchase-contract">📑 采购合同与付款</el-menu-item>
+            <el-menu-item index="/expense">🧾 运营费用与关联分摊</el-menu-item>
+            <el-menu-item index="/cashflow">💰 资金计划与分红</el-menu-item>
+            <el-menu-item index="/voucher">📚 会计凭证与税务</el-menu-item>
+            <el-menu-item index="/monthly">📑 月度经营报表</el-menu-item>
+          </el-sub-menu>
+
+          <el-sub-menu index="deal">
+            <template #title><span>📌 租赁业务查询</span></template>
+            <el-menu-item index="/project">🎯 项目中心（一单到底）</el-menu-item>
+            <el-menu-item index="/contract">📄 租赁合同与计划</el-menu-item>
+            <el-menu-item index="/inventory">📦 资产管理中心</el-menu-item>
+            <el-menu-item index="/customer">🤝 客户管理 (CRM)</el-menu-item>
+            <el-menu-item index="/supplier">🏭 供应商管理</el-menu-item>
+            <el-menu-item index="/transfer">🔁 到期留购与处置</el-menu-item>
+          </el-sub-menu>
+
+          <el-sub-menu index="admin">
+            <template #title><span>⚙️ 更多工具</span></template>
+            <el-menu-item index="/quote">🧮 报价测算器</el-menu-item>
+            <el-menu-item index="/task">✅ 任务与审批</el-menu-item>
+            <el-menu-item index="/import">📥 数据导入中心</el-menu-item>
+          </el-sub-menu>
+        </template>
+
+        <!-- 老板 / 业务 / 供应链：精简 4 大业务分组（合并重叠入口，从 23 项压缩至核心入口） -->
         <template v-else>
           <el-sub-menu index="deal">
             <template #title><span>📌 租赁业务主线</span></template>
@@ -81,23 +126,21 @@ const buildTip = `分支 ${build.branch} · 构建于 ${fmtTime(build.buildTime)
             <el-menu-item index="/quote">🧮 ① 报价与收益测算</el-menu-item>
             <el-menu-item index="/customer">🤝 ② 客户管理 (CRM)</el-menu-item>
             <el-menu-item index="/contract">📄 ③ 租赁合同与计划</el-menu-item>
-            <el-menu-item index="/purchase-contract">📑 ④ 采购合同与付款</el-menu-item>
-            <el-menu-item index="/purchase">🛒 ⑤ 采购入库单</el-menu-item>
-            <el-menu-item index="/rent">🧾 ⑥ 收租与销项开票</el-menu-item>
-            <el-menu-item index="/transfer">🔁 ⑦ 到期留购与处置</el-menu-item>
+            <el-menu-item index="/rent">🧾 ④ 收租与销项开票</el-menu-item>
+            <el-menu-item index="/transfer">🔁 ⑤ 到期留购与处置</el-menu-item>
           </el-sub-menu>
 
           <el-sub-menu index="supply">
-            <template #title><span>📦 设备与供应链</span></template>
-            <el-menu-item index="/asset">📦 租赁设备台账</el-menu-item>
-            <el-menu-item index="/supplier">🏭 供应商档案</el-menu-item>
-            <el-menu-item index="/supplier-inspection">🔍 供应商考察</el-menu-item>
-            <el-menu-item index="/inventory">🏷️ 库房短租与物资</el-menu-item>
+            <template #title><span>📦 采购与资产中心</span></template>
+            <el-menu-item index="/purchase-contract">📑 采购合同与付款</el-menu-item>
+            <el-menu-item index="/inventory">📦 资产管理中心</el-menu-item>
+            <el-menu-item index="/supplier">🏭 供应商与考察</el-menu-item>
             <el-menu-item index="/service">🛠️ 维保与服务</el-menu-item>
           </el-sub-menu>
 
           <el-sub-menu index="finance">
-            <template #title><span>💰 财务与报表</span></template>
+            <template #title><span>💰 财务与自动化</span></template>
+            <el-menu-item index="/automation">⚡ 银行对账与自动化</el-menu-item>
             <el-menu-item index="/expense">🧾 运营费用与关联分摊</el-menu-item>
             <el-menu-item index="/cashflow">💰 资金计划与分红</el-menu-item>
             <el-menu-item index="/voucher">📚 会计凭证与税务</el-menu-item>
@@ -105,8 +148,7 @@ const buildTip = `分支 ${build.branch} · 构建于 ${fmtTime(build.buildTime)
           </el-sub-menu>
 
           <el-sub-menu index="admin">
-            <template #title><span>⚙️ 运营与管理</span></template>
-            <el-menu-item index="/automation">⚡ 自动化与对账中心</el-menu-item>
+            <template #title><span>⚙️ 组织与高级工具</span></template>
             <el-menu-item index="/task">✅ 任务与审批</el-menu-item>
             <el-menu-item index="/roster">🧑‍💼 花名册与提成</el-menu-item>
             <el-menu-item index="/bi-pdca">📊 BI 分析与 PDCA</el-menu-item>

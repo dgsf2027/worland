@@ -9,6 +9,8 @@ import {
   type SupplierPoolItem, type SupplierDetail, type DependencyAlert, type SupplyRow, type SupplierImportResult,
 } from '@/api/supplier'
 import { checkUploadFile } from '@/api/asset'
+import ModuleTabBar from '@/components/ModuleTabBar.vue'
+import { SUPPLIER_MODULE_TABS } from '@/utils/moduleTabs'
 
 const activeTab = ref('pool')
 
@@ -296,6 +298,7 @@ onMounted(() => {
 
 <template>
   <div class="page">
+    <ModuleTabBar :items="SUPPLIER_MODULE_TABS" hint="考察合格自动入库至供应商档案" />
     <div class="sub">接触 → 试样 → 入库 → 主供/备供 →（淘汰）全生命周期；按配件供货、价格构成、履约多维评分。支撑 N 家比价。</div>
 
     <el-tabs v-model="activeTab">

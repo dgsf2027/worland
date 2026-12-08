@@ -7,8 +7,8 @@ import OperationsDashboard from '@/components/OperationsDashboard.vue'
 import ProjectPanoramaDrawer from '@/components/ProjectPanoramaDrawer.vue'
 import { useDashboardData } from '@/api/dashboard'
 import {
-  cleanStaleTasks, fetchCashWaterline, fetchDataHealth, fetchWorkbench, saveCashBalance,
-  type CashWaterline, type DataHealth, type Workbench,
+  cleanStaleTasks, fetchActionCards, fetchCashWaterline, fetchDataHealth, fetchWorkbench, saveCashBalance,
+  type ActionCards, type CashWaterline, type DataHealth, type Workbench,
 } from '@/api/workbench'
 import { fetchWorkbenchProjectPanoramas, type ProjectPanoramaOverview } from '@/api/contract'
 import { sessionRole } from '@/utils/session'
@@ -19,6 +19,12 @@ const SLOGAN = '淬炼于火 · 锋利如曜'
 const wb = ref<Workbench | null>(null)
 const panoramas = ref<ProjectPanoramaOverview | null>(null)
 const waterline = ref<CashWaterline | null>(null)
+const actionCards = ref<ActionCards | null>(null)
+const isLp = computed(() => (sessionRole.value || localStorage.getItem('rent_user_role') || '').toUpperCase() === 'LP')
+function fmtWan(v?: number | null) {
+  const n = Number(v || 0)
+  return n >= 10000 ? '¥' + (n / 10000).toFixed(2) + '万' : '¥' + n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
 const panoramaDrawer = ref(false)
 const panoramaContractId = ref<number | null>(null)
 const loading = ref(false)
@@ -46,11 +52,12 @@ async function load() {
   chartsLoading.value = true
   waterlineLoading.value = true
   failed.value = false
-  const [result, , panoRes, wlRes] = await Promise.allSettled([
+  const [result, , panoRes, wlRes, acRes] = await Promise.allSettled([
     fetchWorkbench(),
     dashboard.load(months.value),
     fetchWorkbenchProjectPanoramas(),
     fetchCashWaterline(months.value),
+    isLp.value ? Promise.resolve(null) : fetchActionCards(),
   ])
   if (result.status === 'fulfilled') {
     wb.value = result.value
@@ -61,6 +68,7 @@ async function load() {
   }
   if (panoRes.status === 'fulfilled') panoramas.value = panoRes.value
   if (wlRes.status === 'fulfilled') waterline.value = wlRes.value
+  if (acRes.status === 'fulfilled') actionCards.value = acRes.value
   loading.value = false
   chartsLoading.value = false
   waterlineLoading.value = false
@@ -155,6 +163,42 @@ defineExpose({ load })
       <BrandLockup variant="inline" :size="15" :en="false" />
       <span class="bs-slogan">{{ SLOGAN }}</span>
       <span class="bs-mission">愿景：科技赋能云仓 · 使命：为云仓提效降本</span>
+    </div>
+
+    <!-- 今日一站式行动卡（财务与经营每日 5 张高频直达卡 · P1） -->
+    <div v-if="!isLp && actionCards" class="action-cards">
+      <div class="ac-item" :class="{ warn: actionCards.pendingBankTotal > 0 }" @click="router.push('/automation?tab=bank')">
+        <div class="ac-top"><span>🏦 银行流水双向待核销</span><span class="ac-go">对账 →</span></div>
+        <div class="ac-val">{{ actionCards.pendingBankTotal }} 笔</div>
+        <div class="ac-sub">收款 {{ actionCards.pendingBankIn }} 笔 · 付款 {{ actionCards.pendingBankOut }} 笔</div>
+      </div>
+
+      <div class="ac-item" :class="{ danger: actionCards.overdueInvoiceCount > 0, warn: actionCards.pendingInvoiceCount > 0 && !actionCards.overdueInvoiceCount }" @click="router.push('/rent?invoiceStatus=待开票')">
+        <div class="ac-top"><span>🧾 待开 3% 销项发票</span><span class="ac-go">开票 →</span></div>
+        <div class="ac-val">{{ actionCards.pendingInvoiceCount }} 笔</div>
+        <div class="ac-sub">
+          <span v-if="actionCards.overdueInvoiceCount > 0" class="ac-bad">已超期 {{ actionCards.overdueInvoiceCount }} 笔 · </span>
+          金额 {{ fmtWan(actionCards.pendingInvoiceAmount) }}
+        </div>
+      </div>
+
+      <div class="ac-item" :class="{ warn: actionCards.upcomingPayableCount > 0 || actionCards.paidNotInvoicedAmount > 0 }" @click="router.push('/purchase-contract')">
+        <div class="ac-top"><span>📑 近7天应付 / 13%票缺口</span><span class="ac-go">付款 →</span></div>
+        <div class="ac-val">{{ actionCards.upcomingPayableCount }} 笔 · {{ fmtWan(actionCards.upcomingPayableAmount) }}</div>
+        <div class="ac-sub">已付未收 13% 进项票：{{ fmtWan(actionCards.paidNotInvoicedAmount) }}</div>
+      </div>
+
+      <div class="ac-item" :class="{ warn: actionCards.expenseDraftCount > 0 }" @click="router.push('/expense')">
+        <div class="ac-top"><span>📋 本月运营费与关联分摊</span><span class="ac-go">入账 →</span></div>
+        <div class="ac-val">{{ actionCards.expenseDraftCount > 0 ? `${actionCards.expenseDraftCount} 笔待核对` : '已入账 ✅' }}</div>
+        <div class="ac-sub">本月 {{ fmtWan(actionCards.expensePeriodTotal) }} · 关联挂账 {{ fmtWan(actionCards.relatedPartyBalance) }}</div>
+      </div>
+
+      <div class="ac-item" :class="{ warn: actionCards.projectsNeedingPc > 0 || actionCards.assetAlertCount > 0 }" @click="router.push(actionCards.projectsNeedingPc > 0 ? '/project' : '/inventory?tab=overview')">
+        <div class="ac-top"><span>🎯 联单待办 / 资产预警</span><span class="ac-go">处理 →</span></div>
+        <div class="ac-val">{{ actionCards.projectsNeedingPc + actionCards.assetAlertCount }} 项</div>
+        <div class="ac-sub">待配采购合同 {{ actionCards.projectsNeedingPc }} 项 · 资产提醒 {{ actionCards.assetAlertCount }} 项</div>
+      </div>
     </div>
 
     <OperationsDashboard
@@ -255,4 +299,30 @@ defineExpose({ load })
 @media (max-width: 760px) {
   .bs-slogan, .bs-mission { display: none; }
 }
+.action-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.ac-item {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-left: 3px solid #22c55e;
+  border-radius: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.ac-item:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+}
+.ac-item.warn { border-left-color: #f59e0b; background: #fffdf7; }
+.ac-item.danger { border-left-color: #ef4444; background: #fff8f8; }
+.ac-top { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #475569; font-weight: 600; }
+.ac-go { color: #2563eb; font-weight: 500; }
+.ac-val { font-size: 18px; font-weight: 700; color: #0f172a; margin: 4px 0 2px; }
+.ac-sub { font-size: 11.5px; color: #64748b; }
+.ac-bad { color: #dc2626; font-weight: 600; }
 </style>

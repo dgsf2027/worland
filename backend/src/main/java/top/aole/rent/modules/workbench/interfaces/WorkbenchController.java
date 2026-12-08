@@ -84,4 +84,10 @@ public class WorkbenchController {
     public R<WorkbenchWaterlineDtos.CleanupResult> cleanStaleTasks() {
         return R.ok(waterlineService.cleanStaleTasks());
     }
+
+    @ApiOperation("工作台·今日一站式行动卡（财务与经营高频 5 项直达汇总 · P1）")
+    @GetMapping("/action-cards")
+    public R<WorkbenchWaterlineDtos.ActionCards> actionCards() {
+        return R.ok(waterlineService.actionCards());
+    }
 }

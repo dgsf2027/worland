@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   deleteNotifyChannel,
@@ -8,6 +9,7 @@ import {
   fetchBankStatements,
   fetchCollectionNotices,
   fetchNotifyChannels,
+  fetchOutTargetOptions,
   fetchUnpaidBillOptions,
   ignoreBankStatement,
   importBankStatementFile,
@@ -23,13 +25,24 @@ import {
   type BankStatement,
   type CollectionNotice,
   type NotifyChannel,
+  type OutTargetOption,
   type RunRuleResult,
   type UnpaidBillOption,
 } from '@/api/automation'
 import { sessionRole } from '@/utils/session'
 
+const route = useRoute()
+const router = useRouter()
 const canManage = computed(() => ['老板', '财务'].includes(sessionRole.value || ''))
-const activeTab = ref('rules')
+const validTabs = ['rules', 'bank', 'notices', 'channels']
+const activeTab = ref(validTabs.includes(String(route.query.tab || '')) ? String(route.query.tab) : 'rules')
+watch(() => route.query.tab, (t) => {
+  const s = String(t || '')
+  if (validTabs.includes(s) && s !== activeTab.value) activeTab.value = s
+})
+watch(activeTab, (t) => {
+  if (route.query.tab !== t) router.replace({ query: { ...route.query, tab: t } })
+})
 
 // ============ Tab 1: 自动化规则总控台 ============
 const rulesLoading = ref(false)
@@ -104,11 +117,12 @@ async function handleRunNow(r: AutomationRule) {
   }
 }
 
-// ============ Tab 2: 银行流水智能对账与一键核销 ============
+// ============ Tab 2: 银行流水收支双向智能对账与一键核销 ============
 const stmtLoading = ref(false)
 const stmtFilter = ref('')
 const statements = ref<BankStatement[]>([])
 const unpaidBills = ref<UnpaidBillOption[]>([])
+const outTargets = ref<OutTargetOption[]>([])
 const selectedStmtIds = ref<number[]>([])
 const importing = ref(false)
 const reconciling = ref(false)
@@ -116,12 +130,14 @@ const reconciling = ref(false)
 async function loadStatements() {
   stmtLoading.value = true
   try {
-    const [st, ub] = await Promise.all([
+    const [st, ub, ot] = await Promise.all([
       fetchBankStatements(stmtFilter.value || undefined),
       fetchUnpaidBillOptions(),
+      fetchOutTargetOptions(),
     ])
     statements.value = st
     unpaidBills.value = ub
+    outTargets.value = ot
   } finally {
     stmtLoading.value = false
   }
@@ -152,6 +168,7 @@ const manualDlg = ref(false)
 const manualSaving = ref(false)
 const manualForm = reactive({
   txDate: new Date().toISOString().slice(0, 10),
+  direction: 'IN' as 'IN' | 'OUT',
   counterpartyName: '',
   amount: undefined as number | undefined,
   bankSerial: '',
@@ -159,6 +176,7 @@ const manualForm = reactive({
 })
 function openManualStmt() {
   manualForm.txDate = new Date().toISOString().slice(0, 10)
+  manualForm.direction = 'IN'
   manualForm.counterpartyName = ''
   manualForm.amount = undefined
   manualForm.bankSerial = ''
@@ -167,7 +185,7 @@ function openManualStmt() {
 }
 async function submitManualStmt() {
   if (!manualForm.amount || manualForm.amount <= 0) {
-    ElMessage.warning('收款金额必填且大于 0')
+    ElMessage.warning('交易金额必填且大于 0')
     return
   }
   manualSaving.value = true
@@ -177,7 +195,7 @@ async function submitManualStmt() {
         txDate: manualForm.txDate,
         counterpartyName: manualForm.counterpartyName,
         amount: manualForm.amount,
-        direction: 'IN',
+        direction: manualForm.direction,
         bankSerial: manualForm.bankSerial || undefined,
         memo: manualForm.memo,
       },
@@ -191,12 +209,12 @@ async function submitManualStmt() {
 }
 
 function downloadCsvTemplate() {
-  const csv = '\uFEFF交易日期,对方户名,收款金额,方向,银行流水号,摘要备注\n2026-11-15,示例客户有限公司,4736.69,收入,BANK202611150001,支付货架租金 CT-2026-001\n'
+  const csv = '\uFEFF交易日期,对方户名,交易金额,方向,银行流水号,摘要备注\n2026-11-15,示例客户有限公司,4736.69,收入,BANK202611150001,支付货架租金 CT-2026-001\n2026-11-16,广州金铁牛货架有限公司,120000.00,支出,BANK202611160002,支付采购合同40%首付款 PC-2026-001\n'
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = '银行对账单导入模板.csv'
+  a.download = '银行对账单双向导入模板.csv'
   document.body.appendChild(a)
   a.click()
   a.remove()
@@ -204,9 +222,33 @@ function downloadCsvTemplate() {
 }
 
 async function handleReassign(row: BankStatement, billId: number | null) {
-  await reassignBankStatement(row.id, billId)
+  await reassignBankStatement(row.id, billId, 'RENT_BILL')
   ElMessage.success('已更新匹配收租单')
   await loadStatements()
+}
+
+function outTargetKey(row: BankStatement): string {
+  if (!row.matchedBizId || !row.matchType || row.matchType === 'NONE') return ''
+  return `${row.matchType}:${row.matchedBizId}`
+}
+
+async function handleReassignOut(row: BankStatement, key: string) {
+  if (!key) {
+    await reassignBankStatement(row.id, null)
+    ElMessage.success('已解除匹配')
+  } else {
+    const [mType, idStr] = key.split(':')
+    await reassignBankStatement(row.id, Number(idStr), mType as 'SUPPLIER_TERM' | 'OPERATING_EXPENSE')
+    ElMessage.success('已更新支出核销目标')
+  }
+  await loadStatements()
+}
+
+function matchTypeLabel(t?: string) {
+  if (t === 'RENT_BILL') return '收租核销'
+  if (t === 'SUPPLIER_TERM') return '采购付款'
+  if (t === 'OPERATING_EXPENSE') return '运营实付'
+  return ''
 }
 
 async function handleIgnore(row: BankStatement) {
@@ -491,8 +533,8 @@ onMounted(async () => {
         </el-table>
       </el-tab-pane>
 
-      <!-- Tab 2: 银行流水智能自动对账 -->
-      <el-tab-pane label="🏦 银行流水智能对账与核销" name="bank" v-if="canManage">
+      <!-- Tab 2: 银行流水收支双向自动对账 -->
+      <el-tab-pane label="🏦 银行流水双向对账（收租 + 付供应商 + 运营费）" name="bank" v-if="canManage">
         <div class="bar">
           <div class="bar-left">
             <label class="upload-btn">
@@ -528,26 +570,34 @@ onMounted(async () => {
               <div class="sub">{{ row.memo || '—' }} <span v-if="row.bankSerial">· 流水:{{ row.bankSerial }}</span></div>
             </template>
           </el-table-column>
-          <el-table-column label="金额" width="115" align="right">
+          <el-table-column label="收支 / 金额" width="135" align="right">
             <template #default="{ row }">
-              <b :style="{ color: row.direction === 'IN' ? '#16a34a' : '#6b7280' }">
-                {{ row.direction === 'IN' ? '+' : '-' }}{{ fmtMoney(row.amount) }}
-              </b>
+              <div>
+                <el-tag size="small" :type="row.direction === 'IN' ? 'success' : 'warning'" effect="plain" style="margin-right: 4px">
+                  {{ row.direction === 'IN' ? '收' : '付' }}
+                </el-tag>
+                <b :style="{ color: row.direction === 'IN' ? '#16a34a' : '#d97706' }">
+                  {{ row.direction === 'IN' ? '+' : '-' }}{{ fmtMoney(row.amount) }}
+                </b>
+              </div>
             </template>
           </el-table-column>
-          <el-table-column label="智能匹配结果" min-width="240">
+          <el-table-column label="智能匹配结果" min-width="250">
             <template #default="{ row }">
               <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap">
                 <el-tag size="small" :type="matchTag(row.matchStatus)">{{ row.matchStatus }}</el-tag>
+                <el-tag v-if="matchTypeLabel(row.matchType)" size="small" effect="plain" :type="row.matchType === 'RENT_BILL' ? 'success' : 'warning'">
+                  {{ matchTypeLabel(row.matchType) }}
+                </el-tag>
                 <el-tag v-if="row.confidence > 0" size="small" effect="plain" :type="row.confidence >= 90 ? 'success' : 'warning'">
-                  置信度 {{ row.confidence }}%
+                  {{ row.confidence }}%
                 </el-tag>
                 <span v-if="row.matchedBizNo" style="font-weight: 600">{{ row.matchedBizNo }}</span>
               </div>
               <div class="sub">{{ row.matchReason }}</div>
             </template>
           </el-table-column>
-          <el-table-column label="人工指定/调整收租单" width="230">
+          <el-table-column label="人工指定/调整核销目标" width="250">
             <template #default="{ row }">
               <el-select
                 v-if="row.matchStatus !== '已核销' && row.direction === 'IN'"
@@ -564,6 +614,23 @@ onMounted(async () => {
                   :key="b.billId"
                   :label="`${b.billNo} · ${b.customerName} · 欠${fmtMoney(b.remainingAmount)}`"
                   :value="b.billId"
+                />
+              </el-select>
+              <el-select
+                v-else-if="row.matchStatus !== '已核销' && row.direction === 'OUT'"
+                :model-value="outTargetKey(row)"
+                filterable
+                clearable
+                size="small"
+                style="width: 100%"
+                placeholder="指定采购付款节点 / 实付运营费"
+                @change="(v: any) => handleReassignOut(row, v || '')"
+              >
+                <el-option
+                  v-for="o in outTargets"
+                  :key="`${o.targetType}:${o.targetId}`"
+                  :label="o.label"
+                  :value="`${o.targetType}:${o.targetId}`"
                 />
               </el-select>
               <span v-else class="sub">{{ row.reconciledAt ? `${row.operatorName || ''} 于 ${row.reconciledAt}` : '—' }}</span>
@@ -787,22 +854,28 @@ onMounted(async () => {
     </el-dialog>
 
     <!-- 手工录入单笔银行流水试跑弹窗 -->
-    <el-dialog v-model="manualDlg" title="录入银行收款流水（自动智能匹配收租单）" width="480px">
+    <el-dialog v-model="manualDlg" title="录入银行收支流水（双向自动智能匹配）" width="490px">
       <el-form :model="manualForm" label-width="100px" size="small">
+        <el-form-item label="收支方向" required>
+          <el-radio-group v-model="manualForm.direction">
+            <el-radio-button value="IN">收入 IN（自动匹配收租单）</el-radio-button>
+            <el-radio-button value="OUT">支出 OUT（自动匹配采购付款/运营费）</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
         <el-form-item label="交易日期">
           <el-date-picker v-model="manualForm.txDate" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
         </el-form-item>
-        <el-form-item label="付款方户名">
-          <el-input v-model="manualForm.counterpartyName" placeholder="如：顺兴物流有限公司" />
+        <el-form-item :label="manualForm.direction === 'IN' ? '付款方户名' : '收款方户名'">
+          <el-input v-model="manualForm.counterpartyName" :placeholder="manualForm.direction === 'IN' ? '如：广东云山供应链科技有限公司' : '如：广州金铁牛货架有限公司'" />
         </el-form-item>
-        <el-form-item label="收款金额" required>
+        <el-form-item :label="manualForm.direction === 'IN' ? '收款金额' : '付款金额'" required>
           <el-input-number v-model="manualForm.amount" :min="0.01" :precision="2" :controls="false" style="width: 100%" />
         </el-form-item>
         <el-form-item label="银行流水号">
           <el-input v-model="manualForm.bankSerial" placeholder="可选，用于自动防重导入" />
         </el-form-item>
         <el-form-item label="摘要/备注">
-          <el-input v-model="manualForm.memo" placeholder="如包含合同号将 99% 精确命中" />
+          <el-input v-model="manualForm.memo" placeholder="包含租赁/采购合同号将 99% 精确命中" />
         </el-form-item>
       </el-form>
       <template #footer>

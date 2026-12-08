@@ -82,6 +82,21 @@ public class WorkbenchCashWaterlineService {
     @Autowired(required = false)
     private OperatingExpenseService operatingExpenseService;
 
+    @Autowired(required = false)
+    private top.aole.rent.modules.automation.mapper.BankStatementMapper bankStatementMapper;
+
+    @Autowired(required = false)
+    private top.aole.rent.modules.pcontract.mapper.PurchaseInvoiceMapper purchaseInvoiceMapper;
+
+    @Autowired(required = false)
+    private top.aole.rent.modules.pcontract.mapper.SupplierPaymentAllocMapper supplierPaymentAllocMapper;
+
+    @Autowired(required = false)
+    private top.aole.rent.modules.project.mapper.ProjectMapper projectMapper;
+
+    @Autowired(required = false)
+    private top.aole.rent.modules.inventory.service.InvService invService;
+
     /** 读取已保存的银行可用余额（缺失兜底 0）。 */
     public BigDecimal savedCashBalance() {
         List<RuleConfig> rows = ruleConfigMapper.selectList(new LambdaQueryWrapper<RuleConfig>()
@@ -468,6 +483,124 @@ public class WorkbenchCashWaterlineService {
                     "清理历史无效系统任务 " + stale.size() + " 条");
         }
         return res;
+    }
+
+    /** 汇总今日一站式行动卡（财务与经营高频 5 项直达数据 · P1）。 */
+    public WorkbenchWaterlineDtos.ActionCards actionCards() {
+        WorkbenchWaterlineDtos.ActionCards out = new WorkbenchWaterlineDtos.ActionCards();
+        boolean seeCost = DataScope.canSeeCost(UserContext.getRole());
+        LocalDate today = LocalDate.now();
+
+        // 1. 待核销银行流水（已匹配 / 待确认 / 未匹配）
+        if (bankStatementMapper != null && seeCost) {
+            List<top.aole.rent.modules.automation.domain.BankStatement> stmts = bankStatementMapper.selectList(
+                    new LambdaQueryWrapper<top.aole.rent.modules.automation.domain.BankStatement>()
+                            .eq(top.aole.rent.modules.automation.domain.BankStatement::getIsDeleted, 0)
+                            .in(top.aole.rent.modules.automation.domain.BankStatement::getMatchStatus,
+                                    Arrays.asList("已匹配", "待确认", "未匹配")));
+            int inCnt = 0, outCnt = 0;
+            for (top.aole.rent.modules.automation.domain.BankStatement st : stmts) {
+                if ("OUT".equalsIgnoreCase(st.getDirection())) outCnt++;
+                else inCnt++;
+            }
+            out.setPendingBankIn(inCnt);
+            out.setPendingBankOut(outCnt);
+            out.setPendingBankTotal(inCnt + outCnt);
+        }
+
+        // 2. 已收租待开 3% 销项票（及超期数）
+        List<RentBill> pendingInv = billMapper.selectList(new LambdaQueryWrapper<RentBill>()
+                .eq(RentBill::getIsDeleted, 0)
+                .eq(RentBill::getInvoiceStatus, "待开票"));
+        int overdueInv = 0;
+        BigDecimal invAmt = ZERO;
+        for (RentBill b : pendingInv) {
+            invAmt = invAmt.add(nz(b.getReceivedAmount()).signum() > 0 ? nz(b.getReceivedAmount()) : nz(b.getAmount()));
+            if (b.getInvoiceDueDate() != null && b.getInvoiceDueDate().isBefore(today)) {
+                overdueInv++;
+            }
+        }
+        out.setPendingInvoiceCount(pendingInv.size());
+        out.setOverdueInvoiceCount(overdueInv);
+        out.setPendingInvoiceAmount(scale2(invAmt));
+
+        // 3. 近 7 天到期采购应付 & 已付未收 13% 进项票缺口（仅非 LP 可见）
+        if (seeCost) {
+            List<PurchaseContract> pcs = pcMapper.selectList(new LambdaQueryWrapper<PurchaseContract>()
+                    .ne(PurchaseContract::getStatus, "作废"));
+            Map<Long, PurchaseContract> pcMap = new HashMap<>();
+            for (PurchaseContract pc : pcs) pcMap.put(pc.getId(), pc);
+            if (!pcMap.isEmpty()) {
+                List<SupplierPayment> validPays = spMapper.selectList(new LambdaQueryWrapper<SupplierPayment>()
+                        .in(SupplierPayment::getPcId, pcMap.keySet())
+                        .eq(SupplierPayment::getStatus, "有效"));
+                Set<Long> validPayIds = new HashSet<>();
+                BigDecimal totalPaid = ZERO;
+                for (SupplierPayment p : validPays) {
+                    validPayIds.add(p.getId());
+                    totalPaid = totalPaid.add(nz(p.getAmount()));
+                }
+                Map<Long, BigDecimal> paidByTerm = new HashMap<>();
+                if (supplierPaymentAllocMapper != null && !validPayIds.isEmpty()) {
+                    for (top.aole.rent.modules.pcontract.domain.SupplierPaymentAlloc a : supplierPaymentAllocMapper.selectList(null)) {
+                        if (a.getTermId() != null && validPayIds.contains(a.getPaymentId())) {
+                            paidByTerm.merge(a.getTermId(), nz(a.getAmount()), BigDecimal::add);
+                        }
+                    }
+                }
+                LocalDate horizon = today.plusDays(7);
+                List<PurchaseContractTerm> terms = pcTermMapper.selectList(new LambdaQueryWrapper<PurchaseContractTerm>()
+                        .in(PurchaseContractTerm::getPcId, pcMap.keySet())
+                        .isNotNull(PurchaseContractTerm::getDueDate)
+                        .le(PurchaseContractTerm::getDueDate, horizon));
+                int upCnt = 0;
+                BigDecimal upAmt = ZERO;
+                for (PurchaseContractTerm t : terms) {
+                    BigDecimal rem = nz(t.getAmount()).subtract(paidByTerm.getOrDefault(t.getId(), ZERO)).max(ZERO);
+                    if (rem.signum() > 0) {
+                        upCnt++;
+                        upAmt = upAmt.add(rem);
+                    }
+                }
+                out.setUpcomingPayableCount(upCnt);
+                out.setUpcomingPayableAmount(scale2(upAmt));
+
+                BigDecimal totalInvoiced = ZERO;
+                if (purchaseInvoiceMapper != null) {
+                    for (top.aole.rent.modules.pcontract.domain.PurchaseInvoice inv : purchaseInvoiceMapper.selectList(
+                            new LambdaQueryWrapper<top.aole.rent.modules.pcontract.domain.PurchaseInvoice>()
+                                    .in(top.aole.rent.modules.pcontract.domain.PurchaseInvoice::getPcId, pcMap.keySet())
+                                    .eq(top.aole.rent.modules.pcontract.domain.PurchaseInvoice::getStatus, "有效"))) {
+                        totalInvoiced = totalInvoiced.add(nz(inv.getTotalAmount()));
+                    }
+                }
+                out.setPaidNotInvoicedAmount(scale2(totalPaid.subtract(totalInvoiced).max(ZERO)));
+            }
+        }
+
+        // 4. 当月运营费与关联分摊
+        if (operatingExpenseService != null && seeCost) {
+            top.aole.rent.modules.expense.dto.ExpenseDtos.SummaryResp exp =
+                    operatingExpenseService.summary(today.toString().substring(0, 7));
+            out.setExpenseDraftCount(exp.getDraftCount());
+            out.setExpensePeriodTotal(scale2(exp.getPeriodTotal()));
+            out.setRelatedPartyBalance(scale2(exp.getRelatedPartyBalanceTotal()));
+        }
+
+        // 5. 已签租赁合同但尚未配采购合同的项目 + 资产全景提醒数
+        if (projectMapper != null) {
+            long needPc = projectMapper.selectCount(new LambdaQueryWrapper<top.aole.rent.modules.project.domain.Project>()
+                    .eq(top.aole.rent.modules.project.domain.Project::getIsDeleted, 0)
+                    .isNotNull(top.aole.rent.modules.project.domain.Project::getRentContractId)
+                    .isNull(top.aole.rent.modules.project.domain.Project::getPurchaseContractId)
+                    .ne(top.aole.rent.modules.project.domain.Project::getStage, "留购结项"));
+            out.setProjectsNeedingPc((int) needPc);
+        }
+        if (invService != null) {
+            top.aole.rent.modules.inventory.dto.InvDtos.Overview invOv = invService.overview();
+            out.setAssetAlertCount(invOv.getReminders() == null ? 0 : invOv.getReminders().size());
+        }
+        return out;
     }
 
     private List<Task> findStaleSystemTasks() {

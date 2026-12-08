@@ -15,30 +15,14 @@ import {
 import { fetchContracts, type ContractListItem } from '@/api/contract'
 import { createSupplier, fetchSupplierPool, type SupplierPoolItem } from '@/api/supplier'
 import { runAutomationRule } from '@/api/automation'
-
-// ---- 身份切换(占位头,验证字段级隔离) ----
-const identities = [
-  { name: '老板', role: '老板' },
-  { name: '供应链', role: '供应链' },
-  { name: '财务', role: '财务' },
-  { name: '投资人', role: 'LP' },
-]
-const curIdentity = ref(localStorage.getItem('rent_user_name') || '老板')
-function switchIdentity(name: string) {
-  const id = identities.find((i) => i.name === name)!
-  localStorage.setItem('rent_user_name', id.name)
-  localStorage.setItem('rent_user_role', id.role)
-  curIdentity.value = name
-  loadList()
-  loadTotalValue()
-  if (detail.value) openDetail(detail.value.id)
-  ElMessage.success(`已切换为 ${id.name}（${id.role}）· 观察集采价/账面价字段级隔离`)
-}
+import { sessionRole } from '@/utils/session'
+import ModuleTabBar from '@/components/ModuleTabBar.vue'
+import { ASSET_MODULE_TABS } from '@/utils/moduleTabs'
 
 // ---- 总资产(10-07 纪要;仅老板/财务) ----
 const totalValue = ref<TotalAssetValue | null>(null)
 const totalDrawer = ref(false)
-const canSeeTotal = () => ['老板', '财务'].includes(localStorage.getItem('rent_user_role') || '')
+const canSeeTotal = () => ['老板', '财务'].includes(sessionRole.value || localStorage.getItem('rent_user_role') || '')
 async function loadTotalValue() {
   totalValue.value = canSeeTotal() ? await fetchTotalAssetValue() : null
 }
@@ -821,11 +805,9 @@ onMounted(async () => {
 
 <template>
   <div class="asset-page">
+    <ModuleTabBar :items="ASSET_MODULE_TABS" hint="长租工程套装与库房短租物资统一资产中心" />
     <div class="toolbar">
-      <el-radio-group :model-value="curIdentity" @change="switchIdentity" size="small">
-        <el-radio-button v-for="i in identities" :key="i.name" :value="i.name">{{ i.name }}</el-radio-button>
-      </el-radio-group>
-      <span class="hint">当前身份决定「集采价/账面价/成本」是否可见（GP/LP 打码 🔒）</span>
+      <span class="hint">融资租赁设备 / 工程套装逐件台账（集采价/账面净值按登录角色自动隔离，LP 打码 🔒）</span>
       <el-button size="small" style="margin-left:auto" @click="openCreateSupplier">+ 录入供应商</el-button>
       <el-button type="primary" size="small" @click="openCreateAsset">+ 新建设备</el-button>
     </div>

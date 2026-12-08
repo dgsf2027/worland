@@ -16,26 +16,32 @@ import { fetchAssets, checkUploadFile, saveFile, toTermRows, toTermInputs, check
   type AssetListItem, type TermRow } from '@/api/asset'
 import PaymentTermsEditor from '@/components/PaymentTermsEditor.vue'
 import ProjectPanoramaDrawer from '@/components/ProjectPanoramaDrawer.vue'
+import QuickPurchaseContractDialog, { type QuickPcSeed } from '@/components/QuickPurchaseContractDialog.vue'
+import { sessionRole } from '@/utils/session'
 
 const route = useRoute()
 const router = useRouter()
-
-// ---- 身份切换(占位头,验证字段级隔离) ----
-const identities = [
-  { name: '财务', role: '财务' },
-  { name: '老板', role: '老板' },
-  { name: '供应链', role: '供应链' },
-  { name: '投资人', role: 'LP' },
-]
-const curIdentity = ref(localStorage.getItem('rent_user_name') || '财务')
-function switchIdentity(name: string) {
-  const id = identities.find((i) => i.name === name)!
-  localStorage.setItem('rent_user_name', id.name)
-  localStorage.setItem('rent_user_role', id.role)
-  curIdentity.value = name
-  loadList()
-  if (detail.value) openDetail(detail.value.id)
-  ElMessage.success(`已切换为 ${id.name}（${id.role}）· 观察单笔P&L/每期构成字段级隔离`)
+const canCreatePc = computed(() => ['老板', '财务', '供应链', '销售'].includes(sessionRole.value || localStorage.getItem('rent_user_role') || ''))
+const quickPcVisible = ref(false)
+const quickPcSeed = ref<QuickPcSeed | null>(null)
+function openQuickPcFromContract(c: { id: number; no: string; customerName?: string; equipmentTotal?: number | null }) {
+  quickPcSeed.value = {
+    rentContractId: c.id,
+    rentContractNo: c.no,
+    customerName: c.customerName,
+    defaultAmount: c.equipmentTotal || undefined,
+    defaultWarrantyYears: 5,
+  }
+  quickPcVisible.value = true
+}
+function onQuickPcCreated(pcId: number) {
+  ElMessageBox.confirm('配套采购合同已生成并自动关联至项目中心，是否立即前往查看采购付款节点？', '租采联单成功', {
+    type: 'success',
+    confirmButtonText: '前往查看采购合同',
+    cancelButtonText: '留在合同页',
+  })
+    .then(() => router.push({ path: '/purchase-contract', query: { id: String(pcId) } }))
+    .catch(() => {})
 }
 
 // ---- 客户(客户 CRM) / 设备(设备租赁台账) 选项 ----
@@ -618,10 +624,7 @@ onMounted(() => {
 <template>
   <div class="contract-page">
     <div class="toolbar">
-      <el-radio-group :model-value="curIdentity" @change="switchIdentity" size="small">
-        <el-radio-button v-for="i in identities" :key="i.name" :value="i.name">{{ i.name }}</el-radio-button>
-      </el-radio-group>
-      <span class="hint">投资人(GP/LP)看不到单笔P&L/每期构成/集采成本 🔒</span>
+      <span class="hint">租赁合同签约后自动生成租金计划、项目卡与工程套装资产（集采成本对 LP 自动打码 🔒）</span>
       <el-button type="primary" size="small" style="margin-left:auto" @click="openSign">+ 签约</el-button>
     </div>
 
@@ -653,14 +656,24 @@ onMounted(() => {
         <el-progress v-if="row.repaymentRatio != null" :percentage="Math.round(row.repaymentRatio * 100)" :stroke-width="12" />
         <span v-else>暂无实收数据</span>
       </template></el-table-column>
-      <el-table-column label="利润全景" width="110" fixed="right">
+      <el-table-column label="快捷操作" width="180" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" size="small" @click.stop="openPanorama(row.id)">📊 项目全景</el-button>
+          <el-button link type="primary" size="small" @click.stop="openPanorama(row.id)">📊 全景</el-button>
+          <el-button
+            v-if="canCreatePc && row.status === '生效'"
+            link
+            type="success"
+            size="small"
+            @click.stop="openQuickPcFromContract(row)"
+          >
+            📑 一键采购
+          </el-button>
         </template>
       </el-table-column>
     </el-table>
 
     <!-- 详情抽屉 -->
+    <QuickPurchaseContractDialog v-model="quickPcVisible" :seed="quickPcSeed" @created="onQuickPcCreated" />
     <el-drawer v-model="drawer" :title="detail ? `合同 ${detail.no} · ${detail.status}` : '合同详情'" size="66%">
       <div v-if="detail" class="detail">
         <el-alert v-if="detail.sensitiveMasked" type="info" :closable="false" show-icon
@@ -669,6 +682,7 @@ onMounted(() => {
         <!-- 操作 -->
         <div style="margin-bottom:12px">
           <el-button size="small" type="success" @click="openPanorama(detail.id)">📊 项目真实利润全景</el-button>
+          <el-button v-if="canCreatePc && detail.status === '生效'" size="small" type="success" plain @click="openQuickPcFromContract(detail)">📑 一键生成采购合同</el-button>
           <el-button size="small" type="primary" :disabled="!canEdit" @click="openEdit">编辑合同</el-button>
           <el-button size="small" :disabled="detail.status !== '生效'" @click="doRenew">续租</el-button>
           <el-button size="small" type="warning" plain :disabled="detail.status !== '生效'" @click="openEarlyBuyout">💰 提前买断</el-button>
