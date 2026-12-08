@@ -14,6 +14,7 @@ import {
 } from '@/api/asset'
 import { fetchContracts, type ContractListItem } from '@/api/contract'
 import { createSupplier, fetchSupplierPool, type SupplierPoolItem } from '@/api/supplier'
+import { runAutomationRule } from '@/api/automation'
 
 // ---- 身份切换(占位头,验证字段级隔离) ----
 const identities = [
@@ -40,6 +41,29 @@ const totalDrawer = ref(false)
 const canSeeTotal = () => ['老板', '财务'].includes(localStorage.getItem('rent_user_role') || '')
 async function loadTotalValue() {
   totalValue.value = canSeeTotal() ? await fetchTotalAssetValue() : null
+}
+
+// ---- 资产全生命周期自动化快捷触发 (V134) ----
+const deprRunning = ref(false)
+const scanRunning = ref(false)
+async function runAssetDepreciationNow() {
+  deprRunning.value = true
+  try {
+    const res = await runAutomationRule('monthly_auto_depreciation')
+    ElMessage.success(res.summary || '本月折旧已计提')
+    await Promise.all([loadList(), loadTotalValue()])
+  } finally {
+    deprRunning.value = false
+  }
+}
+async function runAssetHealthScanNow() {
+  scanRunning.value = true
+  try {
+    const res = await runAutomationRule('asset_health_and_inv_scan')
+    ElMessage.success(res.summary || '资产健康巡检完成')
+  } finally {
+    scanRunning.value = false
+  }
 }
 
 // ---- 台账列表 ----
@@ -842,6 +866,16 @@ onMounted(async () => {
       </template>
     </el-drawer>
 
+    <!-- 资产自动化状态条 (V134) -->
+    <div class="asset-auto-bar">
+      <span class="aab-text">🤖 资产自动化已启用：签约自动建档工程套装 → 验收自动转在租 → 每月1日 06:00 自动折旧 → 每日 08:22 长短租巡检推企微 → 满期1元自动留购</span>
+      <div class="aab-btns">
+        <el-button v-if="canSeeTotal()" size="small" type="warning" plain :loading="deprRunning" @click="runAssetDepreciationNow">📉 立即计提本月折旧</el-button>
+        <el-button size="small" type="primary" plain :loading="scanRunning" @click="runAssetHealthScanNow">⚡ 立即巡检并推企微</el-button>
+        <el-button size="small" @click="router.push('/inventory?tab=overview')">📊 全景资产与短租看板 →</el-button>
+      </div>
+    </div>
+
     <el-card shadow="never" class="filter-card">
       <el-select v-model="filters.status" placeholder="状态" clearable size="small" style="width:130px" @change="loadList">
         <el-option v-for="s in statuses" :key="s" :label="s" :value="s" />
@@ -1614,4 +1648,7 @@ onMounted(async () => {
 .tv-v.net { color: #2f9e44; }
 .tv-l { font-size: 12px; color: #909399; }
 .tv-side { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.asset-auto-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; background: #f4f8ff; border: 1px solid #d9ecff; border-radius: 6px; padding: 8px 12px; margin-bottom: 10px; }
+.aab-text { font-size: 12px; color: #303133; }
+.aab-btns { display: flex; gap: 8px; flex-wrap: wrap; }
 </style>

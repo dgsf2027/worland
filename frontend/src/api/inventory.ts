@@ -152,7 +152,44 @@ export interface Reminder {
   detail?: string
   itemId?: number
   rentalId?: number
+  assetId?: number
+  contractId?: number
+  source?: 'short_term' | 'long_term'
   date?: string
+}
+
+export interface LeaseAssetBrief {
+  id: number
+  serialNo: string
+  category?: string
+  assetMode?: string
+  model?: string
+  status: string
+  contractId?: number
+  contractNo?: string
+  customerId?: number
+  customerName?: string
+  purchasePrice?: number | null
+  bookValue?: number | null
+  contractEndDate?: string
+  warrantyEndDate?: string
+  idleDays?: number | null
+}
+
+export interface LeaseAssetSummary {
+  totalCount: number
+  retiredCount: number
+  rentedCount: number
+  idleCount: number
+  pendingTransferCount: number
+  utilizationRate: number
+  originalTotal?: number | null
+  accumulatedDepreciation?: number | null
+  bookValueTotal?: number | null
+  idleAlertCount: number
+  contractExpiringCount: number
+  warrantyExpiringCount: number
+  items: LeaseAssetBrief[]
 }
 
 export interface Overview {
@@ -168,6 +205,7 @@ export interface Overview {
   activeRentalCount: number
   overdueRentalCount: number
   pendingCompensation: number
+  leaseAssets?: LeaseAssetSummary
   reminders: Reminder[]
 }
 

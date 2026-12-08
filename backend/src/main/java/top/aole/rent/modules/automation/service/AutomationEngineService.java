@@ -11,7 +11,13 @@ import top.aole.rent.common.auth.CurrentUser;
 import top.aole.rent.common.auth.UserContext;
 import top.aole.rent.common.exception.BizException;
 import top.aole.rent.modules.asset.domain.Asset;
+import top.aole.rent.modules.asset.domain.AssetDepreciationLine;
+import top.aole.rent.modules.asset.mapper.AssetDepreciationLineMapper;
 import top.aole.rent.modules.asset.mapper.AssetMapper;
+import top.aole.rent.modules.finance.dto.VoucherDtos;
+import top.aole.rent.modules.finance.service.DepreciationService;
+import top.aole.rent.modules.inventory.dto.InvDtos;
+import top.aole.rent.modules.inventory.service.InvService;
 import top.aole.rent.modules.automation.domain.AutomationLog;
 import top.aole.rent.modules.automation.domain.AutomationRule;
 import top.aole.rent.modules.automation.domain.BankStatement;
@@ -89,6 +95,15 @@ public class AutomationEngineService {
 
     @Autowired(required = false)
     private OperatingExpenseService operatingExpenseService;
+
+    @Autowired(required = false)
+    private DepreciationService depreciationService;
+
+    @Autowired(required = false)
+    private AssetDepreciationLineMapper assetDepreciationLineMapper;
+
+    @Autowired(required = false)
+    private InvService invService;
 
     // ============ 规则与通道配置 ============
 
@@ -233,6 +248,12 @@ public class AutomationEngineService {
                 case "monthly_expense_alloc_draft":
                     res = executeMonthlyExpenseAllocDraft(rule);
                     break;
+                case "monthly_auto_depreciation":
+                    res = executeMonthlyAutoDepreciation(rule);
+                    break;
+                case "asset_health_and_inv_scan":
+                    res = executeAssetHealthAndInvScan(rule);
+                    break;
                 default:
                     res = new AutomationDtos.RunResult();
                     res.setRuleKey(ruleKey);
@@ -320,6 +341,26 @@ public class AutomationEngineService {
                     .append(" / 实付 ¥").append(fmt(exp.getPeriodCompanyPaid())).append("）")
                     .append("；本年累计：**¥").append(fmt(yMat.getGrandTotal())).append("**")
                     .append("；累计关联挂账：**¥").append(fmt(exp.getRelatedPartyBalanceTotal())).append("**");
+        }
+        if (invService != null) {
+            InvDtos.Overview invOv = invService.overview();
+            InvDtos.LeaseAssetSummary la = invOv.getLeaseAssets();
+            if (la != null || invOv.getItemCount() > 0) {
+                md.append("\n- 实物资产全景：");
+                if (la != null) {
+                    md.append("长租 **").append(la.getTotalCount()).append(" 台/套**（在租率 ")
+                            .append(la.getUtilizationRate()).append("%");
+                    if (la.getBookValueTotal() != null) {
+                        md.append(" / 账面净值 ¥").append(fmt(la.getBookValueTotal()));
+                    }
+                    md.append("）；");
+                }
+                md.append("库房短租 **").append(invOv.getItemCount()).append(" 批 ")
+                        .append(invOv.getTotalQty()).append(" 件**（出租 ")
+                        .append(invOv.getRentedQty()).append(" 件 / 逾期 ")
+                        .append(invOv.getOverdueRentalCount()).append(" 单 / 提醒 ")
+                        .append(invOv.getReminders().size()).append(" 项）");
+            }
         }
 
         int pushed = webhookNotifyService.pushToRole(rule.getTargetRole(), "耀石租赁 · 老板经营晨报", md.toString());
@@ -756,6 +797,181 @@ public class AutomationEngineService {
         res.setAffectedCount(gen.getCreatedCount() + sum.getDraftCount());
         res.setPushedCount(pushed);
         res.setSummary("账期 " + period + "：新生成草稿 " + gen.getCreatedCount() + " 笔，当前待核对 " + sum.getDraftCount() + " 笔，已推 " + pushed + " 个通道");
+        res.setPreviewText(md.toString());
+        return res;
+    }
+
+    // ============ 11. 资产月度自动折旧与账面净值通报 (V134) ============
+
+    private AutomationDtos.RunResult executeMonthlyAutoDepreciation(AutomationRule rule) {
+        LocalDate today = LocalDate.now();
+        String period = today.toString().substring(0, 7);
+        if (depreciationService == null) {
+            AutomationDtos.RunResult skip = new AutomationDtos.RunResult();
+            skip.setStatus("SKIPPED");
+            skip.setSummary("折旧服务未启用");
+            return skip;
+        }
+        VoucherDtos.DepreciationRunResult run = depreciationService.runMonthlyDepreciation(today);
+
+        // 汇总当期全部已计提折旧行（兼容 03:00 已提前计提或重复试跑，确保通报数据完整）
+        int periodLines = run.getLinesGenerated();
+        BigDecimal periodDeprTotal = nz(run.getTotalDepr());
+        BigDecimal currentBookTotal = ZERO;
+        if (assetDepreciationLineMapper != null) {
+            List<AssetDepreciationLine> monthRows = assetDepreciationLineMapper.selectList(
+                    new LambdaQueryWrapper<AssetDepreciationLine>()
+                            .eq(AssetDepreciationLine::getBook, "ops")
+                            .eq(AssetDepreciationLine::getPeriod, period));
+            if (!monthRows.isEmpty()) {
+                periodLines = monthRows.size();
+                periodDeprTotal = monthRows.stream()
+                        .map(AssetDepreciationLine::getDeprAmount)
+                        .map(AutomationEngineService::nz)
+                        .reduce(ZERO, BigDecimal::add);
+                currentBookTotal = monthRows.stream()
+                        .map(AssetDepreciationLine::getBookValueAfter)
+                        .map(AutomationEngineService::nz)
+                        .reduce(ZERO, BigDecimal::add);
+            }
+        }
+
+        StringBuilder md = new StringBuilder();
+        md.append("记账期：**").append(period).append("**（经营账 ops · 直线法自动计提）\n");
+        md.append("- 扫描在役可折旧设备：**").append(run.getAssetsScanned()).append(" 台/套**\n");
+        md.append("- 本次新计提：**").append(run.getLinesGenerated()).append(" 台/套**，新生成折旧凭证 **")
+                .append(run.getVouchersPosted()).append(" 张**，本次折旧额 **¥").append(fmt(run.getTotalDepr())).append("**\n");
+        md.append("- 当月累计已计提：**").append(periodLines).append(" 台/套**，本月折旧总额 **¥").append(fmt(periodDeprTotal)).append("**");
+        if (currentBookTotal.signum() > 0) {
+            md.append("\n- 当期折旧后账面净值合计：**¥").append(fmt(currentBookTotal)).append("**");
+        }
+        if (run.getSkipped() > 0) {
+            md.append("\n- 跳过（本期已计提 / 未投放 / 缺集采价）：").append(run.getSkipped()).append(" 台/套");
+        }
+
+        int pushed = (periodLines > 0 || run.getAssetsScanned() > 0)
+                ? webhookNotifyService.pushToRole(rule.getTargetRole(), "资产月度自动折旧与净值通报（" + period + "）", md.toString())
+                : 0;
+        AutomationDtos.RunResult res = new AutomationDtos.RunResult();
+        res.setStatus("SUCCESS");
+        res.setAffectedCount(periodLines);
+        res.setPushedCount(pushed);
+        res.setSummary("记账期 " + period + "：本次新计提 " + run.getLinesGenerated() + " 台，当月累计折旧 "
+                + periodLines + " 台 / ¥" + fmt(periodDeprTotal) + "，已推 " + pushed + " 个通道");
+        res.setPreviewText(md.toString());
+        return res;
+    }
+
+    // ============ 12. 长租资产与库房短租每日健康巡检 (V134) ============
+
+    private AutomationDtos.RunResult executeAssetHealthAndInvScan(AutomationRule rule) {
+        LocalDate today = LocalDate.now();
+        int contractLeadDays = rule.getLeadDays() != null && rule.getLeadDays() > 0 ? rule.getLeadDays() : 30;
+        int idleDaysThreshold = rule.getThresholdAmount() != null && rule.getThresholdAmount().intValue() > 0
+                ? rule.getThresholdAmount().intValue() : 30;
+
+        int longTermIdleHits = 0;
+        int longTermExpiryHits = 0;
+        int shortTermHits = 0;
+        StringBuilder md = new StringBuilder();
+        md.append("巡检日期：").append(today).append("\n");
+
+        // ① 扫描长租设备 / 工程套装（yc_rent_asset）
+        List<Asset> assets = assetMapper.selectList(new LambdaQueryWrapper<Asset>()
+                .eq(Asset::getIsDeleted, 0));
+        StringBuilder longMd = new StringBuilder();
+        for (Asset a : assets) {
+            String st = a.getStatus() == null ? "" : a.getStatus();
+            if ("已转让".equals(st) || "报废".equals(st)) {
+                continue;
+            }
+            if ("采购".equals(st) || "投放".equals(st) || "收回待处置".equals(st)) {
+                LocalDate since = a.getUpdateTime() != null ? a.getUpdateTime().toLocalDate()
+                        : (a.getCreateTime() != null ? a.getCreateTime().toLocalDate() : today);
+                long idleDays = ChronoUnit.DAYS.between(since, today);
+                if (idleDays >= idleDaysThreshold) {
+                    String title = "长租资产 " + a.getSerialNo() + "（" + a.getCategory() + "）处于「"
+                            + st + "」已闲置 " + idleDays + " 天，请尽快投放或处置";
+                    taskService.systemDispatch("资产闲置预警", title, "业务", "asset_idle",
+                            a.getId(), today.plusDays(3), idleDays >= idleDaysThreshold * 2L ? "高" : "中");
+                    longMd.append("- [闲置预警] ").append(title).append("\n");
+                    longTermIdleHits++;
+                }
+            }
+            if (("在租".equals(st) || "待转让".equals(st)) && a.getContractId() != null) {
+                Contract c = contractMapper.selectById(a.getContractId());
+                if (c != null && c.getStartDate() != null && c.getTermMonths() != null && c.getTermMonths() > 0) {
+                    LocalDate endDate = c.getStartDate().plusMonths(c.getTermMonths()).minusDays(1);
+                    if (!endDate.isAfter(today.plusDays(contractLeadDays))) {
+                        long daysLeft = ChronoUnit.DAYS.between(today, endDate);
+                        Customer cust = a.getCurrentHolderCustomerId() == null ? null : customerMapper.selectById(a.getCurrentHolderCustomerId());
+                        String custName = cust != null ? cust.getName() : "承租客户";
+                        String title = custName + " · 资产 " + a.getSerialNo() + "（合同 " + c.getNo() + "）"
+                                + (daysLeft < 0 ? "已到期 " + Math.abs(daysLeft) + " 天" : "将于 " + endDate + " 到期（剩 " + daysLeft + " 天）")
+                                + "，请确认 1元留购/续租/拆架收回";
+                        taskService.systemDispatch("长租到期提醒", title, "业务", "asset_contract_expiry",
+                                a.getId(), endDate, daysLeft <= 7 ? "高" : "中");
+                        longMd.append("- [长租到期] ").append(title).append("\n");
+                        longTermExpiryHits++;
+                    }
+                }
+            }
+        }
+
+        // ② 扫描库房短租周转物资（yc_rent_inv_*）
+        StringBuilder shortMd = new StringBuilder();
+        int invItemCount = 0;
+        int invTotalQty = 0;
+        int invRentedQty = 0;
+        if (invService != null) {
+            InvDtos.Overview ov = invService.overview();
+            invItemCount = ov.getItemCount();
+            invTotalQty = ov.getTotalQty();
+            invRentedQty = ov.getRentedQty();
+            for (InvDtos.Reminder r : ov.getReminders()) {
+                // 只取库房短租来源提醒（避免与长租资产重复计数）
+                if ("long_term".equals(r.getSource()) || r.getAssetId() != null) {
+                    continue;
+                }
+                Long bizId = r.getRentalId() != null ? r.getRentalId() : r.getItemId();
+                String prio = "danger".equals(r.getLevel()) ? "高" : "中";
+                taskService.systemDispatch("库房短租巡检", "[" + r.getType() + "] " + r.getTitle(), "业务",
+                        "inv_reminder_" + r.getType(), bizId, r.getDate() != null ? r.getDate() : today, prio);
+                shortMd.append("- [").append(r.getType()).append("] ").append(r.getTitle());
+                if (r.getDetail() != null && !r.getDetail().isEmpty()) {
+                    shortMd.append("（").append(r.getDetail()).append("）");
+                }
+                shortMd.append("\n");
+                shortTermHits++;
+            }
+        }
+
+        int totalHits = longTermIdleHits + longTermExpiryHits + shortTermHits;
+        md.append("\n**一、长租融资租赁设备（扫描 ").append(assets.size()).append(" 台/套）**\n");
+        if (longMd.length() == 0) {
+            md.append("- ✅ 暂无闲置超 ").append(idleDaysThreshold).append(" 天或 ").append(contractLeadDays).append(" 天内到期的长租设备\n");
+        } else {
+            md.append(longMd);
+        }
+        md.append("\n**二、库房短租周转物资（").append(invItemCount).append(" 批 / 共 ").append(invTotalQty)
+                .append(" 件 / 在租 ").append(invRentedQty).append(" 件）**\n");
+        if (shortMd.length() == 0) {
+            md.append("- ✅ 暂无短租到期、逾期未还或待维修提醒\n");
+        } else {
+            md.append(shortMd);
+        }
+
+        int pushed = 0;
+        if (totalHits > 0) {
+            pushed = webhookNotifyService.pushToRole(rule.getTargetRole(),
+                    "资产与库房短租每日健康巡检（异常 " + totalHits + " 项）", md.toString());
+        }
+        AutomationDtos.RunResult res = new AutomationDtos.RunResult();
+        res.setStatus("SUCCESS");
+        res.setAffectedCount(totalHits);
+        res.setPushedCount(pushed);
+        res.setSummary("长租闲置预警 " + longTermIdleHits + " 项 · 长租临期 " + longTermExpiryHits
+                + " 项 · 库房短租提醒 " + shortTermHits + " 项，已推 " + pushed + " 个通道");
         res.setPreviewText(md.toString());
         return res;
     }

@@ -65,4 +65,14 @@ public class AutomationScheduler {
     public void monthlyExpenseAllocDraft() {
         engine.runRule("monthly_expense_alloc_draft", "CRON", false);
     }
+
+    @Scheduled(cron = "0 0 6 1 * ?")
+    public void monthlyAutoDepreciation() {
+        engine.runRule("monthly_auto_depreciation", "CRON", false);
+    }
+
+    @Scheduled(cron = "0 22 8 * * ?")
+    public void dailyAssetHealthAndInvScan() {
+        engine.runRule("asset_health_and_inv_scan", "CRON", false);
+    }
 }

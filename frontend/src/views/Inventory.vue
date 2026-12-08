@@ -13,6 +13,7 @@ import {
 } from '@/api/inventory'
 import { fetchCustomerPool, type CustomerPoolItem } from '@/api/customer'
 import { fetchContracts, type ContractListItem } from '@/api/contract'
+import { runAutomationRule } from '@/api/automation'
 import PhotoGallery from '@/components/PhotoGallery.vue'
 import MovementForm from '@/components/inventory/MovementForm.vue'
 import AssetLocationDialog from '@/components/inventory/AssetLocationDialog.vue'
@@ -79,6 +80,10 @@ const rentRate = (rented: number, total: number, scrapped: number) => {
   return base > 0 ? Math.round((rented / base) * 1000) / 10 + '%' : '—'
 }
 function onReminder(r: Reminder) {
+  if (r.source === 'long_term' && r.assetId) {
+    router.push({ path: '/asset', query: { id: String(r.assetId) } })
+    return
+  }
   if (r.rentalId) {
     rentalFilters.keyword = ''
     rentalFilters.status = ''
@@ -87,6 +92,37 @@ function onReminder(r: Reminder) {
   } else if (r.itemId) {
     openDetail(r.itemId)
   }
+}
+
+const scanRunning = ref(false)
+const deprRunning = ref(false)
+async function triggerAssetHealthScan() {
+  scanRunning.value = true
+  try {
+    const res = await runAutomationRule('asset_health_and_inv_scan')
+    ElMessage.success(res.summary || '资产健康巡检完成')
+    await loadOverview()
+  } finally {
+    scanRunning.value = false
+  }
+}
+async function triggerMonthlyDepreciation() {
+  deprRunning.value = true
+  try {
+    const res = await runAutomationRule('monthly_auto_depreciation')
+    ElMessage.success(res.summary || '本月折旧计提完成')
+    await loadOverview()
+  } finally {
+    deprRunning.value = false
+  }
+}
+const leaseStatusTag: Record<string, string> = {
+  采购: 'info', 投放: 'warning', 在租: 'success', 待转让: 'primary',
+  已转让: 'info', 收回待处置: 'danger', 报废: 'info',
+}
+function moneyShort(v?: number | null) {
+  if (v === null || v === undefined) return '🔒'
+  return v >= 10000 ? '¥' + (v / 10000).toFixed(2) + '万' : money(v)
 }
 
 // ============ 资产台账 ============
@@ -389,8 +425,110 @@ onMounted(() => {
   <div class="inv">
     <el-tabs v-model="tab">
       <!-- ============ 提醒与报表 ============ -->
-      <el-tab-pane label="提醒与报表" name="overview">
+      <el-tab-pane label="全公司资产全景与提醒" name="overview">
         <div v-loading="overviewLoading">
+          <!-- 资产自动化全景顶栏 -->
+          <div class="auto-banner">
+            <div class="ab-left">
+              <div class="ab-title">🏢 全公司实物资产全景（长租融资租赁设备 + 库房短租周转物资）</div>
+              <div class="ab-sub">
+                已启用自动流水线：签约自动建档工程套装 → 验收自动转在租 → 每月1日 06:00 自动折旧入账 → 每日 08:22 长短租统一巡检推企微
+              </div>
+            </div>
+            <div class="ab-actions">
+              <el-button type="primary" size="small" :loading="scanRunning" @click="triggerAssetHealthScan">⚡ 立即巡检并推企微</el-button>
+              <el-button type="warning" plain size="small" :loading="deprRunning" @click="triggerMonthlyDepreciation">📉 计提本月折旧</el-button>
+              <el-button size="small" @click="router.push('/asset')">长租设备台账 →</el-button>
+              <el-button size="small" @click="router.push('/automation')">自动化中心 →</el-button>
+            </div>
+          </div>
+
+          <!-- 一、长租融资租赁设备 / 工程套装全景 -->
+          <template v-if="overview?.leaseAssets">
+            <div class="sec-head">
+              <span class="sec-title">📦 一、长租融资租赁设备 / 工程套装（自动联动合同与项目）</span>
+              <span class="tip">在账 {{ overview.leaseAssets.totalCount }} 台/套 · 已转让/报废 {{ overview.leaseAssets.retiredCount }} 台/套</span>
+            </div>
+            <div class="stats">
+              <div class="stat"><div class="v">{{ overview.leaseAssets.totalCount }}</div><div class="l">在账总台/套数</div></div>
+              <div class="stat ok"><div class="v">{{ overview.leaseAssets.rentedCount }}</div><div class="l">在租台/套（在租率 {{ overview.leaseAssets.utilizationRate }}%）</div></div>
+              <div class="stat warn"><div class="v">{{ overview.leaseAssets.idleCount }}</div><div class="l">待投放 / 闲置 / 待处置</div></div>
+              <div class="stat blue"><div class="v">{{ overview.leaseAssets.pendingTransferCount }}</div><div class="l">待转让 / 待留购</div></div>
+              <div v-if="overview.leaseAssets.originalTotal !== null && overview.leaseAssets.originalTotal !== undefined" class="stat">
+                <div class="v">{{ moneyShort(overview.leaseAssets.originalTotal) }}</div><div class="l">集采原值合计（经营口径）</div>
+              </div>
+              <div v-if="overview.leaseAssets.bookValueTotal !== null && overview.leaseAssets.bookValueTotal !== undefined" class="stat ok">
+                <div class="v">{{ moneyShort(overview.leaseAssets.bookValueTotal) }}</div><div class="l">账面净值（已提折旧 {{ moneyShort(overview.leaseAssets.accumulatedDepreciation) }}）</div>
+              </div>
+              <div class="stat" :class="(overview.leaseAssets.idleAlertCount + overview.leaseAssets.contractExpiringCount) > 0 ? 'bad' : ''">
+                <div class="v">{{ overview.leaseAssets.idleAlertCount + overview.leaseAssets.contractExpiringCount }}</div>
+                <div class="l">闲置超30天({{ overview.leaseAssets.idleAlertCount }}) / 合同临期({{ overview.leaseAssets.contractExpiringCount }})</div>
+              </div>
+            </div>
+
+            <el-card v-if="overview.leaseAssets.items.length" shadow="never" class="mt12">
+              <template #header>
+                <div class="card-head-row">
+                  <span>在账长租设备清单（{{ overview.leaseAssets.items.length }} 台/套）</span>
+                  <el-button link type="primary" size="small" @click="router.push('/asset')">进入设备详情 / BOM / 折旧 →</el-button>
+                </div>
+              </template>
+              <el-table :data="overview.leaseAssets.items" size="small" border>
+                <el-table-column label="序列号 / 形态" min-width="150">
+                  <template #default="{ row }">
+                    <a class="lnk" @click="router.push({ path: '/asset', query: { id: String(row.id) } })">{{ row.serialNo }}</a>
+                    <el-tag size="small" :type="row.assetMode === '工程套装' ? 'warning' : 'info'" effect="plain" class="ml8">{{ row.assetMode }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="category" label="品类" width="76" />
+                <el-table-column prop="model" label="型号 / 工程名称" min-width="170" show-overflow-tooltip />
+                <el-table-column label="状态" width="96">
+                  <template #default="{ row }">
+                    <el-tag :type="leaseStatusTag[row.status] || 'info'" size="small">{{ row.status }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="customerName" label="承租客户" min-width="140" show-overflow-tooltip>
+                  <template #default="{ row }">{{ row.customerName || '—' }}</template>
+                </el-table-column>
+                <el-table-column prop="contractNo" label="关联合同" min-width="140" show-overflow-tooltip>
+                  <template #default="{ row }">{{ row.contractNo || '未挂合同' }}</template>
+                </el-table-column>
+                <el-table-column v-if="overview.leaseAssets.originalTotal !== null && overview.leaseAssets.originalTotal !== undefined" label="集采原值" width="110" align="right">
+                  <template #default="{ row }">{{ moneyShort(row.purchasePrice) }}</template>
+                </el-table-column>
+                <el-table-column v-if="overview.leaseAssets.bookValueTotal !== null && overview.leaseAssets.bookValueTotal !== undefined" label="账面净值" width="110" align="right">
+                  <template #default="{ row }">{{ moneyShort(row.bookValue) }}</template>
+                </el-table-column>
+                <el-table-column label="合同到期 / 闲置" width="128">
+                  <template #default="{ row }">
+                    <span v-if="row.contractEndDate">{{ row.contractEndDate }}</span>
+                    <span v-else-if="row.idleDays !== null && row.idleDays !== undefined" :class="row.idleDays >= 30 ? 'bad' : 'tip'">闲置 {{ row.idleDays }} 天</span>
+                    <span v-else class="tip">—</span>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </el-card>
+          </template>
+
+          <!-- 二、全量提醒中心 -->
+          <el-card shadow="never" class="mt12">
+            <template #header>🔔 全量资产提醒（长租闲置/到期/质保 · 库房短租合同到期 30 天内/预计归还 7 天内/逾期/维修）</template>
+            <el-empty v-if="overview && !overview.reminders.length" description="当前长租与库房短租均运行健康，暂无异常提醒" :image-size="60" />
+            <div v-for="(r, i) in overview?.reminders || []" :key="i" class="remind" @click="onReminder(r)">
+              <el-tag :type="r.source === 'long_term' ? 'primary' : 'info'" size="small" effect="plain">
+                {{ r.source === 'long_term' ? '长租' : '短租' }}
+              </el-tag>
+              <el-tag :type="r.level" size="small" effect="dark">{{ r.type }}</el-tag>
+              <span class="rt">{{ r.title }}</span>
+              <span class="tip">{{ r.detail }}</span>
+            </div>
+          </el-card>
+
+          <!-- 三、库房短租与周转物资 -->
+          <div class="sec-head mt12">
+            <span class="sec-title">🏷️ 二、库房短租与周转物资（按批次数量 · 手机扫码出入库）</span>
+            <span class="tip">适合周转零配件、样机、短期拆租货架等批次物资；点击上方「资产台账」可录入并打印二维码标签</span>
+          </div>
           <div v-if="overview" class="stats">
             <div class="stat"><div class="v">{{ overview.totalQty }}</div><div class="l">总数量（{{ overview.itemCount }} 批）</div></div>
             <div class="stat"><div class="v">{{ overview.inStoreQty }}</div><div class="l">库存数量（在库 = 闲置 + 已预订）</div></div>
@@ -404,17 +542,7 @@ onMounted(() => {
           </div>
 
           <el-card shadow="never" class="mt12">
-            <template #header>提醒（合同到期 30 天内 · 预计归还 7 天内 · 逾期 · 需要维修）</template>
-            <el-empty v-if="overview && !overview.reminders.length" description="暂无提醒" :image-size="60" />
-            <div v-for="(r, i) in overview?.reminders || []" :key="i" class="remind" @click="onReminder(r)">
-              <el-tag :type="r.level" size="small" effect="dark">{{ r.type }}</el-tag>
-              <span class="rt">{{ r.title }}</span>
-              <span class="tip">{{ r.detail }}</span>
-            </div>
-          </el-card>
-
-          <el-card shadow="never" class="mt12">
-            <template #header>按类别统计</template>
+            <template #header>库房短租按类别统计</template>
             <el-table :data="categoryReport" size="small" border show-summary>
               <el-table-column prop="category" label="类别" min-width="100" />
               <el-table-column prop="itemCount" label="批数" width="70" align="right" />
@@ -809,6 +937,15 @@ onMounted(() => {
 
 <style scoped>
 .inv { padding-bottom: 24px; }
+.auto-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; background: linear-gradient(135deg, #f0f7ff 0%, #f8fbff 100%); border: 1px solid #d9ecff; border-radius: 8px; padding: 12px 16px; margin-bottom: 12px; }
+.ab-title { font-size: 14px; font-weight: 700; color: #1f2d3d; }
+.ab-sub { font-size: 12px; color: #606266; margin-top: 3px; }
+.ab-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 10px 0 8px; }
+.sec-title { font-size: 13px; font-weight: 700; color: #303133; }
+.card-head-row { display: flex; align-items: center; justify-content: space-between; }
+.lnk { color: #2e6da4; cursor: pointer; font-weight: 600; }
+.lnk:hover { text-decoration: underline; }
 .bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .grow { flex: 1; }
 .tip { color: #909399; font-size: 12px; line-height: 1.6; }

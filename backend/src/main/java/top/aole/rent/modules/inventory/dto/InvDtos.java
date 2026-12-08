@@ -277,7 +277,7 @@ public final class InvDtos {
 
     @Data
     public static class Reminder {
-        /** 合同到期/即将归还/设备逾期/需要维修/赔偿待收 */
+        /** 合同到期/即将归还/设备逾期/需要维修/赔偿待收/设备闲置预警/长租到期预警/质保临期提醒 */
         private String type;
         /** danger/warning/info */
         private String level;
@@ -285,7 +285,63 @@ public final class InvDtos {
         private String detail;
         private Long itemId;
         private Long rentalId;
+        /** 长租设备关联 ID（用于点击直达 /asset） */
+        private Long assetId;
+        /** 长租合同关联 ID */
+        private Long contractId;
+        /** 来源：short_term(库房短租) / long_term(长租工程套装) */
+        private String source;
         private LocalDate date;
+    }
+
+    @Data
+    public static class LeaseAssetBrief {
+        private Long id;
+        private String serialNo;
+        private String category;
+        private String assetMode;
+        private String model;
+        private String status;
+        private Long contractId;
+        private String contractNo;
+        private Long customerId;
+        private String customerName;
+        /** 仅老板/财务/供应链可见，LP 为 null */
+        private BigDecimal purchasePrice;
+        /** 仅老板/财务/供应链可见，LP 为 null */
+        private BigDecimal bookValue;
+        private LocalDate contractEndDate;
+        private LocalDate warrantyEndDate;
+        private Integer idleDays;
+    }
+
+    @Data
+    public static class LeaseAssetSummary {
+        /** 在账总台/套数（采购/投放/在租/待转让/收回待处置） */
+        private int totalCount;
+        /** 已转让或报废台/套数 */
+        private int retiredCount;
+        /** 在租台/套数 */
+        private int rentedCount;
+        /** 待投放/闲置/收回待处置台/套数 */
+        private int idleCount;
+        /** 待转让台/套数 */
+        private int pendingTransferCount;
+        /** 在租率（%，保留 1 位小数） */
+        private BigDecimal utilizationRate = BigDecimal.ZERO;
+        /** 集采原值合计（LP 为 null） */
+        private BigDecimal originalTotal;
+        /** 累计折旧合计（LP 为 null） */
+        private BigDecimal accumulatedDepreciation;
+        /** 当前账面净值合计（LP 为 null） */
+        private BigDecimal bookValueTotal;
+        /** 闲置超 30 天预警数 */
+        private int idleAlertCount;
+        /** 长租合同 30 天内到期预警数 */
+        private int contractExpiringCount;
+        /** 质保 60 天内到期预警数 */
+        private int warrantyExpiringCount;
+        private List<LeaseAssetBrief> items = new ArrayList<>();
     }
 
     @Data
@@ -306,6 +362,8 @@ public final class InvDtos {
         private int activeRentalCount;
         private int overdueRentalCount;
         private BigDecimal pendingCompensation = BigDecimal.ZERO;
+        /** 长租工程套装/融资租赁设备全景汇总（V134） */
+        private LeaseAssetSummary leaseAssets;
         private List<Reminder> reminders = new ArrayList<>();
     }
 

@@ -3,14 +3,20 @@ package top.aole.rent.modules.inventory.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import top.aole.rent.common.audit.AuditLogService;
 import top.aole.rent.common.auth.CurrentUser;
+import top.aole.rent.common.auth.DataScope;
 import top.aole.rent.common.auth.UserContext;
 import top.aole.rent.common.exception.BizException;
 import top.aole.rent.common.result.PageResult;
+import top.aole.rent.modules.asset.domain.Asset;
+import top.aole.rent.modules.asset.domain.AssetDepreciationLine;
+import top.aole.rent.modules.asset.mapper.AssetDepreciationLineMapper;
+import top.aole.rent.modules.asset.mapper.AssetMapper;
 import top.aole.rent.modules.contract.domain.Contract;
 import top.aole.rent.modules.contract.mapper.ContractMapper;
 import top.aole.rent.modules.customer.domain.Customer;
@@ -79,6 +85,11 @@ public class InvService {
     private final FileObjectMapper fileObjectMapper;
     private final AuditLogService auditLogService;
     private final top.aole.rent.modules.payproof.service.PayProofService payProofService;
+
+    @Autowired(required = false)
+    private AssetMapper assetMapper;
+    @Autowired(required = false)
+    private AssetDepreciationLineMapper assetDepreciationLineMapper;
 
     // ============================== 资产 ==============================
 
@@ -692,6 +703,12 @@ public class InvService {
         BigDecimal pendingTotal = sumAmount(pending);
         // 待收合计仍返回,供「服务 › 损坏与赔偿」显示;提醒不再进资产管理(10-07 纪要:赔偿属服务模块)
         o.setPendingCompensation(pendingTotal);
+
+        // 聚合长租工程套装 / 融资租赁设备全景数据（V134），打通长租 + 库房短租统一看板
+        if (assetMapper != null) {
+            o.setLeaseAssets(buildLeaseAssetSummary(today, o.getReminders()));
+        }
+
         Map<String, Integer> levelRank = new HashMap<>();
         levelRank.put("danger", 0);
         levelRank.put("warning", 1);
@@ -699,6 +716,136 @@ public class InvService {
         o.getReminders().sort(Comparator.comparing((InvDtos.Reminder x) -> levelRank.getOrDefault(x.getLevel(), 9))
                 .thenComparing(x -> x.getDate() == null ? LocalDate.MAX : x.getDate()));
         return o;
+    }
+
+    /** 聚合长租融资租赁设备/工程套装全景摘要，并合并闲置/到期/质保提醒。 */
+    private InvDtos.LeaseAssetSummary buildLeaseAssetSummary(LocalDate today, List<InvDtos.Reminder> reminders) {
+        InvDtos.LeaseAssetSummary s = new InvDtos.LeaseAssetSummary();
+        boolean seeCost = DataScope.canSeeCost(UserContext.getRole());
+
+        List<Asset> assets = assetMapper.selectList(new LambdaQueryWrapper<Asset>()
+                .eq(Asset::getIsDeleted, 0)
+                .orderByDesc(Asset::getId));
+
+        Map<Long, BigDecimal> latestBookByAsset = new HashMap<>();
+        if (assetDepreciationLineMapper != null && !assets.isEmpty()) {
+            List<AssetDepreciationLine> lines = assetDepreciationLineMapper.selectList(
+                    new LambdaQueryWrapper<AssetDepreciationLine>()
+                            .eq(AssetDepreciationLine::getBook, "ops")
+                            .orderByAsc(AssetDepreciationLine::getPeriodNo));
+            for (AssetDepreciationLine ln : lines) {
+                if (ln.getAssetId() != null && ln.getBookValueAfter() != null) {
+                    latestBookByAsset.put(ln.getAssetId(), ln.getBookValueAfter());
+                }
+            }
+        }
+
+        Set<Long> contractIds = assets.stream().map(Asset::getContractId).filter(x -> x != null).collect(Collectors.toSet());
+        Map<Long, Contract> contractMap = contractIds.isEmpty() ? Collections.emptyMap()
+                : contractMapper.selectBatchIds(contractIds).stream().collect(Collectors.toMap(Contract::getId, Function.identity()));
+
+        Set<Long> custIds = assets.stream().map(Asset::getCurrentHolderCustomerId).filter(x -> x != null).collect(Collectors.toSet());
+        Map<Long, Customer> custMap = custIds.isEmpty() ? Collections.emptyMap()
+                : customerMapper.selectBatchIds(custIds).stream().collect(Collectors.toMap(Customer::getId, Function.identity()));
+
+        BigDecimal origSum = BigDecimal.ZERO;
+        BigDecimal deprSum = BigDecimal.ZERO;
+        BigDecimal bookSum = BigDecimal.ZERO;
+
+        for (Asset a : assets) {
+            String st = a.getStatus() == null ? "" : a.getStatus();
+            boolean retired = "已转让".equals(st) || "报废".equals(st);
+            if (retired) {
+                s.setRetiredCount(s.getRetiredCount() + 1);
+                continue;
+            }
+            s.setTotalCount(s.getTotalCount() + 1);
+            if ("在租".equals(st)) {
+                s.setRentedCount(s.getRentedCount() + 1);
+            } else if ("待转让".equals(st)) {
+                s.setPendingTransferCount(s.getPendingTransferCount() + 1);
+            } else {
+                s.setIdleCount(s.getIdleCount() + 1);
+            }
+
+            BigDecimal cost = a.getDealPriceOverride() != null ? a.getDealPriceOverride() : a.getPurchasePrice();
+            BigDecimal book = latestBookByAsset.getOrDefault(a.getId(), cost);
+            if (cost != null && cost.signum() > 0) {
+                origSum = origSum.add(cost);
+                BigDecimal bv = book != null ? book : cost;
+                bookSum = bookSum.add(bv);
+                deprSum = deprSum.add(cost.subtract(bv).max(BigDecimal.ZERO));
+            }
+
+            Contract c = a.getContractId() == null ? null : contractMap.get(a.getContractId());
+            Customer cust = a.getCurrentHolderCustomerId() == null ? null : custMap.get(a.getCurrentHolderCustomerId());
+            LocalDate cEnd = c == null ? null : contractEnd(c.getStartDate(), c.getTermMonths());
+
+            Integer idleDays = null;
+            if ("采购".equals(st) || "投放".equals(st) || "收回待处置".equals(st)) {
+                LocalDate since = a.getUpdateTime() != null ? a.getUpdateTime().toLocalDate()
+                        : (a.getCreateTime() != null ? a.getCreateTime().toLocalDate() : today);
+                idleDays = (int) Math.max(0, ChronoUnit.DAYS.between(since, today));
+                if (idleDays >= 30) {
+                    s.setIdleAlertCount(s.getIdleAlertCount() + 1);
+                    reminders.add(leaseReminder("设备闲置预警", "warning",
+                            a.getSerialNo() + "（" + dash(a.getCategory()) + "）处于「" + st + "」已 " + idleDays + " 天",
+                            "型号:" + dash(a.getModel()) + " · 建议尽快投放或安排处置", a.getId(), a.getContractId(), since));
+                }
+            }
+
+            if (cEnd != null && ("在租".equals(st) || "待转让".equals(st)) && !cEnd.isAfter(today.plusDays(CONTRACT_REMIND_DAYS))) {
+                s.setContractExpiringCount(s.getContractExpiringCount() + 1);
+                boolean passed = cEnd.isBefore(today);
+                long days = Math.abs(ChronoUnit.DAYS.between(today, cEnd));
+                String cName = cust != null ? cust.getName() : "承租客户";
+                reminders.add(leaseReminder("长租到期预警", passed ? "danger" : "warning",
+                        cName + " · " + a.getSerialNo() + " 合同 " + c.getNo()
+                                + (passed ? " 已到期 " + days + " 天" : (days == 0 ? " 今天到期" : " " + days + " 天后到期")),
+                        "到期日 " + cEnd + " · 请确认 1元留购/续租/拆架收回", a.getId(), c.getId(), cEnd));
+            }
+
+            if (a.getWarrantyEndDate() != null
+                    && !a.getWarrantyEndDate().isBefore(today.minusDays(7))
+                    && !a.getWarrantyEndDate().isAfter(today.plusDays(60))) {
+                s.setWarrantyExpiringCount(s.getWarrantyExpiringCount() + 1);
+                long days = ChronoUnit.DAYS.between(today, a.getWarrantyEndDate());
+                reminders.add(leaseReminder("质保临期提醒", days <= 15 ? "danger" : "warning",
+                        a.getSerialNo() + "（" + dash(a.getCategory()) + "）质保将于 " + a.getWarrantyEndDate() + " 到期（剩 " + days + " 天）",
+                        "请安排供应商质保终检与隐患排查", a.getId(), a.getContractId(), a.getWarrantyEndDate()));
+            }
+
+            InvDtos.LeaseAssetBrief brief = new InvDtos.LeaseAssetBrief();
+            brief.setId(a.getId());
+            brief.setSerialNo(a.getSerialNo());
+            brief.setCategory(a.getCategory());
+            brief.setAssetMode(a.getAssetMode() != null ? a.getAssetMode() : "单机设备");
+            brief.setModel(a.getModel());
+            brief.setStatus(st);
+            brief.setContractId(a.getContractId());
+            brief.setContractNo(c != null ? c.getNo() : null);
+            brief.setCustomerId(a.getCurrentHolderCustomerId());
+            brief.setCustomerName(cust != null ? cust.getName() : null);
+            if (seeCost) {
+                brief.setPurchasePrice(cost);
+                brief.setBookValue(book);
+            }
+            brief.setContractEndDate(cEnd);
+            brief.setWarrantyEndDate(a.getWarrantyEndDate());
+            brief.setIdleDays(idleDays);
+            s.getItems().add(brief);
+        }
+
+        if (s.getTotalCount() > 0) {
+            s.setUtilizationRate(BigDecimal.valueOf(s.getRentedCount() * 100.0 / s.getTotalCount())
+                    .setScale(1, java.math.RoundingMode.HALF_UP));
+        }
+        if (seeCost) {
+            s.setOriginalTotal(origSum.setScale(2, java.math.RoundingMode.HALF_UP));
+            s.setAccumulatedDepreciation(deprSum.setScale(2, java.math.RoundingMode.HALF_UP));
+            s.setBookValueTotal(bookSum.setScale(2, java.math.RoundingMode.HALF_UP));
+        }
+        return s;
     }
 
     // ============================== 扫码 ==============================
@@ -1112,6 +1259,20 @@ public class InvService {
         r.setDetail(detail);
         r.setItemId(itemId);
         r.setRentalId(rentalId);
+        r.setSource("short_term");
+        r.setDate(date);
+        return r;
+    }
+
+    private static InvDtos.Reminder leaseReminder(String type, String level, String title, String detail, Long assetId, Long contractId, LocalDate date) {
+        InvDtos.Reminder r = new InvDtos.Reminder();
+        r.setType(type);
+        r.setLevel(level);
+        r.setTitle(title);
+        r.setDetail(detail);
+        r.setAssetId(assetId);
+        r.setContractId(contractId);
+        r.setSource("long_term");
         r.setDate(date);
         return r;
     }
