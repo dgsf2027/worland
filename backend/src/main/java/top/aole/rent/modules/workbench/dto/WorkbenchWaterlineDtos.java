@@ -116,4 +116,32 @@ public final class WorkbenchWaterlineDtos {
         private int projectsNeedingPc;
         private int assetAlertCount;
     }
+
+    /** 自测演练数据清场预览（严格只扫描【自测演练】/DEMO 隔离数据，绝不触碰真实档案 · P3） */
+    @Data
+    public static class DemoCleanupPreview {
+        private int totalCount;
+        private int customerCount;
+        private int supplierCount;
+        private int contractCount;
+        private int purchaseContractCount;
+        private int projectCount;
+        private int assetCount;
+        private int rentBillCount;
+        private int bankStatementCount;
+        private int voucherCount;
+        private List<String> sampleItems = new ArrayList<>();
+        private String safetyNote;
+    }
+
+    @Data
+    public static class DemoCleanupExecuteRequest {
+        private String confirmText;
+    }
+
+    @Data
+    public static class DemoCleanupResult {
+        private int totalCleaned;
+        private List<String> details = new ArrayList<>();
+    }
 }

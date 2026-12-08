@@ -125,6 +125,10 @@ export function runAutomationRule(ruleKey: string): Promise<RunRuleResult> {
   return request.post(`/rent/automation/rules/${ruleKey}/run`)
 }
 
+export function applyStandardManagedPreset(): Promise<string> {
+  return request.post('/rent/automation/presets/standard-managed')
+}
+
 export function fetchNotifyChannels(): Promise<NotifyChannel[]> {
   return request.get('/rent/automation/channels')
 }

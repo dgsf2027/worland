@@ -37,6 +37,9 @@ public class WorkbenchController {
     private final ProjectPanoramaService projectPanoramaService;
     private final WorkbenchCashWaterlineService waterlineService;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private top.aole.rent.modules.workbench.service.DemoCleanupService demoCleanupService;
+
     @ApiOperation("工作台:各角色待办 + 亮灯红点 + 驾驶舱 KPI(按角色可见)")
     @GetMapping
     public R<WorkbenchDtos.Workbench> workbench() {
@@ -89,5 +92,23 @@ public class WorkbenchController {
     @GetMapping("/action-cards")
     public R<WorkbenchWaterlineDtos.ActionCards> actionCards() {
         return R.ok(waterlineService.actionCards());
+    }
+
+    @ApiOperation("工作台·自测演练数据清场只读预览（绝不触碰真实档案 · P3）")
+    @RequireRole(value = {"老板", "财务"}, action = "预览自测数据清场", targetType = "demo_cleanup")
+    @GetMapping("/demo-cleanup/preview")
+    public R<WorkbenchWaterlineDtos.DemoCleanupPreview> previewDemoCleanup() {
+        return R.ok(demoCleanupService == null ? new WorkbenchWaterlineDtos.DemoCleanupPreview() : demoCleanupService.preview());
+    }
+
+    @ApiOperation("工作台·执行自测演练数据清场（须人工输入确认口令 · P3）")
+    @RequireRole(value = {"老板", "财务"}, action = "清理自测演练数据", targetType = "demo_cleanup")
+    @PostMapping("/demo-cleanup/execute")
+    public R<WorkbenchWaterlineDtos.DemoCleanupResult> executeDemoCleanup(
+            @RequestBody WorkbenchWaterlineDtos.DemoCleanupExecuteRequest req) {
+        if (demoCleanupService == null) {
+            return R.ok(new WorkbenchWaterlineDtos.DemoCleanupResult());
+        }
+        return R.ok(demoCleanupService.execute(req == null ? null : req.getConfirmText()));
     }
 }

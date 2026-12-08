@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  applyStandardManagedPreset,
   deleteNotifyChannel,
   fetchAutomationLogs,
   fetchAutomationRules,
@@ -114,6 +115,27 @@ async function handleRunNow(r: AutomationRule) {
     await Promise.all([loadRules(), loadLogs(), loadChannels()])
   } finally {
     runningKey.value = null
+  }
+}
+
+const applyingPreset = ref(false)
+async function handleApplyManagedPreset() {
+  try {
+    await ElMessageBox.confirm(
+      '将自动配置「标准托管防打扰模式」：每日仅推送 08:30 老板经营晨报 + 09:00 财务聚合待办 + 资金跌破水位红灯告警 + 月度折旧/月报/分红/分摊 4 项闭环；其余 5 条零散早间分推静默关闭（仍可随时手动试跑）。确认应用？',
+      '一键启用标准托管防打扰模式',
+      { type: 'info', confirmButtonText: '确认启用' },
+    )
+  } catch {
+    return
+  }
+  applyingPreset.value = true
+  try {
+    const msg = await applyStandardManagedPreset()
+    ElMessage.success(msg)
+    await loadRules()
+  } finally {
+    applyingPreset.value = false
   }
 }
 
@@ -478,6 +500,12 @@ onMounted(async () => {
     <el-tabs v-model="activeTab" type="border-card">
       <!-- Tab 1: 自动化总控台 -->
       <el-tab-pane :label="`⚡ 自动化总控台（${rules.length}条规则）`" name="rules">
+        <div v-if="canManage" class="bar">
+          <span class="sub">提示：所有企微消息均已附带系统直达链接；推荐启用防打扰托管模式（每天最多 2 条聚合简报 + 红灯才单推）。</span>
+          <el-button type="primary" size="small" :loading="applyingPreset" @click="handleApplyManagedPreset">
+            🛡️ 一键启用标准托管防打扰模式
+          </el-button>
+        </div>
         <el-table :data="rules" v-loading="rulesLoading" border stripe size="small">
           <el-table-column prop="category" label="分类" width="95">
             <template #default="{ row }">

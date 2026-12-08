@@ -75,4 +75,14 @@ public class AutomationScheduler {
     public void dailyAssetHealthAndInvScan() {
         engine.runRule("asset_health_and_inv_scan", "CRON", false);
     }
+
+    @Scheduled(cron = "0 0 9 2 * ?")
+    public void monthlyReportAutoPush() {
+        engine.runRule("monthly_report_auto_push", "CRON", false);
+    }
+
+    @Scheduled(cron = "0 15 9 5 * ?")
+    public void monthlyDistributionAutoPush() {
+        engine.runRule("monthly_distribution_auto_push", "CRON", false);
+    }
 }

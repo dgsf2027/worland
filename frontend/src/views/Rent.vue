@@ -9,6 +9,8 @@ import {
 } from '@/api/rent'
 import ProofUploader from '@/components/payproof/ProofUploader.vue'
 import ProofViewer from '@/components/payproof/ProofViewer.vue'
+import SnapRecognize from '@/components/payproof/SnapRecognize.vue'
+import type { RecognizedInvoice, RecognizedReceipt } from '@/api/purchaseContract'
 
 const tab = ref<'bills' | 'overdue'>('bills')
 
@@ -156,6 +158,19 @@ function openInvoiceDlg(row: BillItem) {
     invoiceTaxPct: row.invoiceTaxRate != null ? Math.round(row.invoiceTaxRate * 10000) / 100 : 3,
   })
   invDlg.value = true
+}
+function onReceiptRecognized(data: RecognizedReceipt) {
+  if (data.amount && data.amount > 0 && (cash.mode === 'match' || cash.mode === 'refund')) {
+    cash.amount = Number(data.amount)
+  }
+}
+function onInvoiceRecognized(data: RecognizedInvoice) {
+  if (data.invoiceNo) invForm.invoiceNo = data.invoiceNo
+  if (data.issueDate) invForm.invoiceDate = data.issueDate
+  if (data.totalAmount && data.totalAmount > 0) invForm.invoiceAmount = Number(data.totalAmount)
+  if (data.taxRate != null && data.taxRate >= 0) {
+    invForm.invoiceTaxPct = data.taxRate <= 1 ? Math.round(data.taxRate * 10000) / 100 : Number(data.taxRate)
+  }
 }
 async function submitBillInvoice() {
   if (!invForm.bill || !invForm.invoiceNo.trim()) { ElMessage.warning('发票号码必填'); return }
@@ -396,7 +411,8 @@ onMounted(() => {
           <el-input-number v-model="cash.amount" :min="0.01" :precision="2" controls-position="right" style="width:180px" />
         </el-form-item>
         <el-form-item :label="cash.mode === 'refund' ? '退款回单' : '收款回单'" required>
-          <ProofUploader v-model="cash.proofFileIds" />
+          <ProofUploader v-model="cash.proofFileIds" recognize-kind="receipt" @recognized="onReceiptRecognized" />
+          <div class="muted" style="margin-top:4px">上传银行回单图片/PDF 时自动 OCR 识别并回填实收金额</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -406,8 +422,11 @@ onMounted(() => {
     </el-dialog>
 
     <!-- 销项发票登记 -->
-    <el-dialog v-model="invDlg" title="登记销项发票（开给客户的租金专票）" width="480px">
+    <el-dialog v-model="invDlg" title="登记销项发票（开给客户的租金专票）" width="520px">
       <el-form label-width="100px">
+        <el-form-item label="拍照/PDF识别">
+          <SnapRecognize kind="invoice" label="拍照识别发票" @recognized="onInvoiceRecognized" />
+        </el-form-item>
         <el-form-item label="收租单">{{ invForm.bill?.billNo }}</el-form-item>
         <el-form-item label="发票号码" required><el-input v-model="invForm.invoiceNo" placeholder="20位电子专票号码" /></el-form-item>
         <el-form-item label="开票日期"><el-date-picker v-model="invForm.invoiceDate" type="date" value-format="YYYY-MM-DD" style="width:180px" /></el-form-item>

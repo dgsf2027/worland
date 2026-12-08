@@ -113,6 +113,26 @@ export interface ActionCards {
   assetAlertCount: number
 }
 
+export interface DemoCleanupPreview {
+  totalCount: number
+  customerCount: number
+  supplierCount: number
+  contractCount: number
+  purchaseContractCount: number
+  projectCount: number
+  assetCount: number
+  rentBillCount: number
+  bankStatementCount: number
+  voucherCount: number
+  sampleItems: string[]
+  safetyNote: string
+}
+
+export interface DemoCleanupResult {
+  totalCleaned: number
+  details: string[]
+}
+
 export function fetchWorkbench(): Promise<Workbench> {
   return request.get('/rent/workbench')
 }
@@ -137,4 +157,12 @@ export function cleanStaleTasks(): Promise<CleanupResult> {
 
 export function fetchActionCards(): Promise<ActionCards> {
   return request.get('/rent/workbench/action-cards')
+}
+
+export function fetchDemoCleanupPreview(): Promise<DemoCleanupPreview> {
+  return request.get('/rent/workbench/demo-cleanup/preview')
+}
+
+export function executeDemoCleanup(confirmText: string): Promise<DemoCleanupResult> {
+  return request.post('/rent/workbench/demo-cleanup/execute', { confirmText })
 }

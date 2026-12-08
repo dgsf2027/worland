@@ -73,7 +73,8 @@ const buildTip = `分支 ${build.branch} · 构建于 ${fmtTime(build.buildTime)
 
 <template>
   <router-view v-if="route.meta.public" />
-  <el-container v-else class="app-root" :class="{ 'workbench-layout': route.name === 'workbench', 'workbench-menu-open': mobileMenuOpen }">
+  <el-container v-else class="app-root" :class="{ 'workbench-layout': route.name === 'workbench', 'menu-open': mobileMenuOpen }">
+    <div v-if="mobileMenuOpen" class="mobile-backdrop" @click="mobileMenuOpen = false" />
     <el-aside width="220px" class="app-aside">
       <div class="brand">
         <BrandLockup variant="stack" :size="20" en-tracking="tight" />
@@ -163,7 +164,7 @@ const buildTip = `分支 ${build.branch} · 构建于 ${fmtTime(build.buildTime)
     </el-aside>
     <el-container>
       <el-header class="app-header">
-        <button v-if="route.name === 'workbench'" class="mobile-menu-toggle" type="button" :aria-expanded="mobileMenuOpen" @click="mobileMenuOpen = !mobileMenuOpen">{{ mobileMenuOpen ? '关闭菜单' : '业务菜单' }}</button>
+        <button class="mobile-menu-toggle" type="button" :aria-expanded="mobileMenuOpen" @click="mobileMenuOpen = !mobileMenuOpen">{{ mobileMenuOpen ? '✕ 关闭' : '☰ 菜单' }}</button>
         <span class="title">{{ (route.meta.title as string) || '曜石智能 · 租赁板块' }}</span>
         <div class="right">
           <span class="env">{{ displayName }}（{{ current }}）</span>
@@ -239,16 +240,59 @@ html, body, #app { height: 100%; margin: 0; }
 .app-header .right { display: flex; align-items: center; gap: 8px; }
 .app-header .env { font-size: 12px; color: #999; }
 .mobile-menu-toggle { display: none; }
-/* 窄屏工作台保留可展开的菜单，数据图表使用完整宽度。 */
-@media (max-width: 760px) {
-  .workbench-layout .app-aside { display: none; }
-  .workbench-layout.workbench-menu-open .app-aside { display: flex; position: fixed; z-index: 50; top: 52px; bottom: 0; left: 0; box-shadow: 8px 0 24px rgba(0,0,0,.2); }
-  .workbench-layout .mobile-menu-toggle { display: inline-block; padding: 6px 10px; border: 1px solid #cfc6b7; border-radius: 5px; background: #fff; color: #514b41; }
-  .workbench-layout .app-header { flex-shrink: 0; }
-  .workbench-layout > .el-container { min-width: 0; }
-  .workbench-layout .el-main { padding: 12px; }
-  .workbench-layout .app-header { height: auto; min-height: 52px; padding: 10px 14px; gap: 10px; flex-wrap: wrap; }
-  .workbench-layout .app-header .title { font-size: 13px; }
-  .workbench-layout .app-header .env { color: #666; }
+.mobile-backdrop { display: none; }
+/* 全站移动端轻量适配（手机从企微直达链接点开任意页面均可顺畅操作 · P3） */
+@media (max-width: 820px) {
+  .app-root .app-aside { display: none; }
+  .app-root.menu-open .app-aside {
+    display: flex;
+    position: fixed;
+    z-index: 60;
+    top: 52px;
+    bottom: 0;
+    left: 0;
+    width: 240px !important;
+    box-shadow: 8px 0 24px rgba(0, 0, 0, 0.25);
+  }
+  .app-root.menu-open .mobile-backdrop {
+    display: block;
+    position: fixed;
+    z-index: 55;
+    inset: 52px 0 0 0;
+    background: rgba(15, 23, 42, 0.45);
+  }
+  .app-root .mobile-menu-toggle {
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 10px;
+    border: 1px solid #d4c9b5;
+    border-radius: 6px;
+    background: #fff;
+    color: #334155;
+    font-size: 13px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .app-root > .el-container { min-width: 0; width: 100%; }
+  .app-root .el-main { padding: 10px; overflow-x: hidden; }
+  .app-root .app-header {
+    flex-shrink: 0;
+    height: auto;
+    min-height: 52px;
+    padding: 8px 12px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .app-root .app-header .title {
+    font-size: 13.5px;
+    flex: 1;
+    min-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .app-root .app-header .env { color: #666; font-size: 11.5px; }
+  .el-dialog { max-width: 94vw !important; }
+  .el-drawer { max-width: 96vw !important; }
 }
 </style>

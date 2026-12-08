@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import top.aole.rent.common.audit.AuditLogService;
@@ -14,10 +15,14 @@ import top.aole.rent.modules.asset.domain.Asset;
 import top.aole.rent.modules.asset.domain.AssetDepreciationLine;
 import top.aole.rent.modules.asset.mapper.AssetDepreciationLineMapper;
 import top.aole.rent.modules.asset.mapper.AssetMapper;
+import top.aole.rent.modules.distribution.dto.DistributionDtos;
+import top.aole.rent.modules.distribution.service.DistributionService;
 import top.aole.rent.modules.finance.dto.VoucherDtos;
 import top.aole.rent.modules.finance.service.DepreciationService;
 import top.aole.rent.modules.inventory.dto.InvDtos;
 import top.aole.rent.modules.inventory.service.InvService;
+import top.aole.rent.modules.monthly.dto.MonthlyDtos;
+import top.aole.rent.modules.monthly.service.MonthlyReportService;
 import top.aole.rent.modules.automation.domain.AutomationLog;
 import top.aole.rent.modules.automation.domain.AutomationRule;
 import top.aole.rent.modules.automation.domain.BankStatement;
@@ -104,6 +109,15 @@ public class AutomationEngineService {
 
     @Autowired(required = false)
     private InvService invService;
+
+    @Autowired(required = false)
+    private MonthlyReportService monthlyReportService;
+
+    @Autowired(required = false)
+    private DistributionService distributionService;
+
+    @Value("${app.public-url:https://rent.vvaix.com}")
+    private String publicBaseUrl = "https://rent.vvaix.com";
 
     // ============ 规则与通道配置 ============
 
@@ -254,6 +268,12 @@ public class AutomationEngineService {
                 case "asset_health_and_inv_scan":
                     res = executeAssetHealthAndInvScan(rule);
                     break;
+                case "monthly_report_auto_push":
+                    res = executeMonthlyReportAutoPush(rule);
+                    break;
+                case "monthly_distribution_auto_push":
+                    res = executeMonthlyDistributionAutoPush(rule);
+                    break;
                 default:
                     res = new AutomationDtos.RunResult();
                     res.setRuleKey(ruleKey);
@@ -362,6 +382,9 @@ public class AutomationEngineService {
                         .append(invOv.getReminders().size()).append(" 项）");
             }
         }
+        md.append("\n\n👉 ").append(sysLink("打开经营驾驶舱", "/workbench"))
+                .append(" ｜ ").append(sysLink("银行双向对账", "/automation?tab=bank"))
+                .append(" ｜ ").append(sysLink("月度报表", "/monthly"));
 
         int pushed = webhookNotifyService.pushToRole(rule.getTargetRole(), "耀石租赁 · 老板经营晨报", md.toString());
         AutomationDtos.RunResult res = new AutomationDtos.RunResult();
@@ -419,6 +442,19 @@ public class AutomationEngineService {
                         .append("（").append(u.dueDate).append("）：¥").append(fmt(u.unpaid)).append("\n");
             }
         }
+        // 聚合资产与短租提醒 + 催收清单摘要（防打扰合并进每日 1 条待办包）
+        if (invService != null) {
+            InvDtos.Overview invOv = invService.overview();
+            int remCnt = invOv.getReminders() == null ? 0 : invOv.getReminders().size();
+            if (remCnt > 0) {
+                md.append("\n- 资产与库房短租提醒：**").append(remCnt).append(" 项**（")
+                        .append(sysLink("查看全景提醒", "/inventory?tab=overview")).append("）");
+            }
+        }
+        md.append("\n\n👉 ").append(sysLink("银行双向对账", "/automation?tab=bank"))
+                .append(" ｜ ").append(sysLink("待开3%销项票", "/rent?invoiceStatus=%E5%BE%85%E5%BC%80%E7%A5%A8"))
+                .append(" ｜ ").append(sysLink("采购付款", "/purchase-contract"))
+                .append(" ｜ ").append(sysLink("运营费用", "/expense"));
 
         int pushed = webhookNotifyService.pushToRole(rule.getTargetRole(), "耀石租赁 · 财务每日待办清单", md.toString());
         AutomationDtos.RunResult res = new AutomationDtos.RunResult();
@@ -564,7 +600,8 @@ public class AutomationEngineService {
                 + "\n未来6个月最低预测水位：**¥" + fmt(minBal) + "**"
                 + (wl.getMinBalanceMonth() != null ? "（" + wl.getMinBalanceMonth() + "）" : "")
                 + "\n安全垫阈值：¥" + fmt(safetyFloor)
-                + (below ? "\n⚠️ **已低于安全水位，建议提前备款或催收逾期租金！**" : "\n✅ 资金水位健康，位于安全垫之上。");
+                + (below ? "\n⚠️ **已低于安全水位，建议提前备款或催收逾期租金！**" : "\n✅ 资金水位健康，位于安全垫之上。")
+                + "\n\n👉 " + sysLink("查看资金水位线", "/cashflow") + " ｜ " + sysLink("逾期催收清单", "/automation?tab=notices");
 
         int pushed = 0;
         if (below) {
@@ -963,6 +1000,8 @@ public class AutomationEngineService {
 
         int pushed = 0;
         if (totalHits > 0) {
+            md.append("\n👉 ").append(sysLink("打开全公司资产全景与提醒", "/inventory?tab=overview"))
+                    .append(" ｜ ").append(sysLink("长租设备台账", "/asset"));
             pushed = webhookNotifyService.pushToRole(rule.getTargetRole(),
                     "资产与库房短租每日健康巡检（异常 " + totalHits + " 项）", md.toString());
         }
@@ -974,6 +1013,163 @@ public class AutomationEngineService {
                 + " 项 · 库房短租提醒 " + shortTermHits + " 项，已推 " + pushed + " 个通道");
         res.setPreviewText(md.toString());
         return res;
+    }
+
+    // ============ 13. 每月 2 日：月度经营报表自动汇总与企微简报 (V135 / P2) ============
+
+    private AutomationDtos.RunResult executeMonthlyReportAutoPush(AutomationRule rule) {
+        if (monthlyReportService == null) {
+            AutomationDtos.RunResult skip = new AutomationDtos.RunResult();
+            skip.setStatus("SKIPPED");
+            skip.setSummary("月度报表服务未启用");
+            return skip;
+        }
+        String lastPeriod = LocalDate.now().minusMonths(1).toString().substring(0, 7);
+        MonthlyDtos.PackageResp pkg = monthlyReportService.buildPackage(lastPeriod);
+        String p = pkg.getPeriod() != null ? pkg.getPeriod() : lastPeriod;
+
+        BigDecimal receivable = pkg.getRentLedger() != null ? nz(pkg.getRentLedger().getTotalReceivable()) : ZERO;
+        BigDecimal received = pkg.getRentLedger() != null ? nz(pkg.getRentLedger().getTotalReceived()) : ZERO;
+        BigDecimal collRate = pkg.getRentLedger() != null && pkg.getRentLedger().getCollectionRate() != null
+                ? pkg.getRentLedger().getCollectionRate().multiply(BigDecimal.valueOf(100)).setScale(1, RoundingMode.HALF_UP)
+                : ZERO;
+        BigDecimal opProfit = pkg.getProfit() != null ? nz(pkg.getProfit().getOperatingProfit()) : ZERO;
+        BigDecimal taxDiff = pkg.getProfit() != null ? nz(pkg.getProfit().getBookTaxDiff()) : ZERO;
+        BigDecimal cashEnd = pkg.getBalanceSheet() != null ? nz(pkg.getBalanceSheet().getBankBalance()) : ZERO;
+        BigDecimal netWorth = pkg.getBalanceSheet() != null
+                ? nz(pkg.getBalanceSheet().getTotalAssets()).subtract(nz(pkg.getBalanceSheet().getTotalLiabilities()))
+                : ZERO;
+
+        StringBuilder md = new StringBuilder();
+        md.append("报表账期：**").append(p).append("**").append(pkg.isLocked() ? "（已锁账）" : "（待锁账核对）").append("\n");
+        md.append("- 本期租金回款：**¥").append(fmt(received)).append("** / 应收 ¥").append(fmt(receivable))
+                .append("（回款率 **").append(collRate).append("%**）\n");
+        md.append("- 经营账净利润（ops）：**¥").append(fmt(opProfit)).append("**");
+        if (taxDiff.signum() > 0) {
+            md.append("（税会差异/关联分摊 ¥").append(fmt(taxDiff)).append("，已与税账隔离）");
+        }
+        md.append("\n- 期末银行结余：**¥").append(fmt(cashEnd)).append("** · 期末净资产家底：**¥").append(fmt(netWorth)).append("**\n");
+        md.append("\n👉 ").append(sysLink("查看完整月度经营报表", "/monthly"))
+                .append(" ｜ ").append(sysLink("会计凭证与税务", "/voucher"));
+
+        int pushed = webhookNotifyService.pushToRole(rule.getTargetRole(), "耀石租赁 · " + p + " 月度经营简报", md.toString());
+        AutomationDtos.RunResult res = new AutomationDtos.RunResult();
+        res.setStatus("SUCCESS");
+        res.setAffectedCount(1);
+        res.setPushedCount(pushed);
+        res.setSummary("账期 " + p + " 月报简报已生成：实收 ¥" + fmt(received) + "，经营净利 ¥" + fmt(opProfit) + "，已推 " + pushed + " 个通道");
+        res.setPreviewText(md.toString());
+        return res;
+    }
+
+    // ============ 14. 每月 5 日：月度分红测算与 GP/LP 确认提醒 (V135 / P2) ============
+
+    private AutomationDtos.RunResult executeMonthlyDistributionAutoPush(AutomationRule rule) {
+        if (distributionService == null && monthlyReportService == null) {
+            AutomationDtos.RunResult skip = new AutomationDtos.RunResult();
+            skip.setStatus("SKIPPED");
+            skip.setSummary("分红服务未启用");
+            return skip;
+        }
+        String lastPeriod = LocalDate.now().minusMonths(1).toString().substring(0, 7);
+        String note;
+        BigDecimal distributable = ZERO;
+        BigDecimal cash50 = ZERO;
+        BigDecimal retained50 = ZERO;
+        BigDecimal mgmtFee = ZERO;
+
+        if (distributionService != null) {
+            try {
+                DistributionDtos.RunRequest req = new DistributionDtos.RunRequest();
+                req.setPeriod(lastPeriod);
+                req.setRemark("每月5号自动化引擎分红测算");
+                DistributionDtos.DistributionDetail d = distributionService.run(req);
+                if (d != null && d.getDistribution() != null) {
+                    distributable = nz(d.getDistribution().getDistributable());
+                    cash50 = nz(d.getDistribution().getCash50());
+                    retained50 = nz(d.getDistribution().getRoll50());
+                    mgmtFee = nz(d.getDistribution().getMgmtFee());
+                }
+                note = "已完成自动测算并生成分配单";
+            } catch (Exception e) {
+                note = e.getMessage() != null ? e.getMessage() : "本期已测算或暂无需分配";
+            }
+        } else {
+            note = "请前往资金计划与分红页查看";
+        }
+
+        StringBuilder md = new StringBuilder();
+        md.append("分红期次：**").append(lastPeriod).append("**\n");
+        md.append("- 状态说明：").append(note).append("\n");
+        if (distributable.signum() > 0) {
+            md.append("- 可分配利润：**¥").append(fmt(distributable)).append("**（管理费 ¥").append(fmt(mgmtFee)).append("）\n");
+            md.append("- 50% 现金分红：**¥").append(fmt(cash50)).append("** · 50% 滚存留存：**¥").append(fmt(retained50)).append("**\n");
+        }
+        md.append("\n👉 ").append(sysLink("前往资金计划与分红确认", "/cashflow"));
+
+        int pushed = webhookNotifyService.pushToRole(rule.getTargetRole(), "耀石租赁 · " + lastPeriod + " 月度分红提醒", md.toString());
+        AutomationDtos.RunResult res = new AutomationDtos.RunResult();
+        res.setStatus("SUCCESS");
+        res.setAffectedCount(distributable.signum() > 0 ? 1 : 0);
+        res.setPushedCount(pushed);
+        res.setSummary("分红期 " + lastPeriod + "：" + note + "，已推 " + pushed + " 个通道");
+        res.setPreviewText(md.toString());
+        return res;
+    }
+
+    // ============ 一键启用「标准托管防打扰模式」预设 (P2) ============
+
+    @Transactional
+    public String applyStandardManagedPreset() {
+        // 防打扰模式：日常只保留 08:30 老板晨报 + 09:00 财务聚合待办 + 红灯水位告警 + 实时事件 + 月度 4 项闭环，关闭 5 条零散早间分推
+        java.util.Set<String> keepOn = new java.util.HashSet<>(Arrays.asList(
+                "boss_morning_brief",
+                "finance_daily_todo",
+                "cash_waterline_alert",
+                "event_lifecycle_cascade",
+                "auto_nominal_buyout",
+                "data_self_heal_scan",
+                "monthly_auto_depreciation",
+                "monthly_report_auto_push",
+                "monthly_distribution_auto_push",
+                "monthly_expense_alloc_draft"
+        ));
+        java.util.Set<String> quietOff = new java.util.HashSet<>(Arrays.asList(
+                "invoice_overdue_scan",
+                "payable_upcoming_scan",
+                "warranty_expiry_scan",
+                "overdue_escalation_scan",
+                "asset_health_and_inv_scan"
+        ));
+        List<AutomationRule> all = listRules();
+        int onCount = 0;
+        int offCount = 0;
+        for (AutomationRule r : all) {
+            if (keepOn.contains(r.getRuleKey())) {
+                if (!Integer.valueOf(1).equals(r.getEnabled())) {
+                    r.setEnabled(1);
+                    ruleMapper.updateById(r);
+                }
+                onCount++;
+            } else if (quietOff.contains(r.getRuleKey())) {
+                if (!Integer.valueOf(0).equals(r.getEnabled())) {
+                    r.setEnabled(0);
+                    ruleMapper.updateById(r);
+                }
+                offCount++;
+            }
+        }
+        String msg = "已启用「标准托管防打扰模式」：开启 " + onCount + " 条核心托管规则（每日仅 08:30 老板晨报 + 09:00 财务聚合待办 + 红灯告警 + 月度全自动闭环），静默合并 "
+                + offCount + " 条零散早间推送（仍可随时手动试跑）";
+        auditLogService.record("启用标准托管防打扰模式", "automation_rule", 0L, AuditLogService.EXECUTED, msg);
+        return msg;
+    }
+
+    private String sysLink(String label, String path) {
+        String base = (publicBaseUrl == null || publicBaseUrl.trim().isEmpty())
+                ? "https://rent.vvaix.com"
+                : publicBaseUrl.trim().replaceAll("/+$", "");
+        return "[" + label + "](" + base + path + ")";
     }
 
     // ============ 辅助方法 ============

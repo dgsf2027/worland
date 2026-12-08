@@ -7,8 +7,9 @@ import OperationsDashboard from '@/components/OperationsDashboard.vue'
 import ProjectPanoramaDrawer from '@/components/ProjectPanoramaDrawer.vue'
 import { useDashboardData } from '@/api/dashboard'
 import {
-  cleanStaleTasks, fetchActionCards, fetchCashWaterline, fetchDataHealth, fetchWorkbench, saveCashBalance,
-  type ActionCards, type CashWaterline, type DataHealth, type Workbench,
+  cleanStaleTasks, executeDemoCleanup, fetchActionCards, fetchCashWaterline, fetchDataHealth,
+  fetchDemoCleanupPreview, fetchWorkbench, saveCashBalance,
+  type ActionCards, type CashWaterline, type DataHealth, type DemoCleanupPreview, type Workbench,
 } from '@/api/workbench'
 import { fetchWorkbenchProjectPanoramas, type ProjectPanoramaOverview } from '@/api/contract'
 import { sessionRole } from '@/utils/session'
@@ -152,6 +153,41 @@ function goHealthLink(link: string) {
   if (link) router.push(link)
 }
 
+// ---- 自测演练数据安全预览与二次确认清场工具 (P3，绝不自动执行) ----
+const demoDlg = ref(false)
+const demoLoading = ref(false)
+const demoExecuting = ref(false)
+const demoPreview = ref<DemoCleanupPreview | null>(null)
+const demoConfirmText = ref('')
+
+async function openDemoCleanup() {
+  demoConfirmText.value = ''
+  demoDlg.value = true
+  demoLoading.value = true
+  try {
+    demoPreview.value = await fetchDemoCleanupPreview()
+  } finally {
+    demoLoading.value = false
+  }
+}
+
+async function doExecuteDemoCleanup() {
+  if (demoConfirmText.value.trim() !== '确认清理自测数据') {
+    ElMessage.warning('请准确输入：确认清理自测数据')
+    return
+  }
+  demoExecuting.value = true
+  try {
+    const res = await executeDemoCleanup(demoConfirmText.value.trim())
+    ElMessage.success(`清场完成：已安全清理 ${res.totalCleaned} 条自测演练记录，真实业务档案 0 影响`)
+    demoDlg.value = false
+    healthDlg.value = false
+    load()
+  } finally {
+    demoExecuting.value = false
+  }
+}
+
 onMounted(load)
 defineExpose({ load })
 </script>
@@ -256,6 +292,7 @@ defineExpose({ load })
         </template>
       </div>
       <template #footer>
+        <el-button v-if="canManageFinance" type="danger" plain @click="openDemoCleanup">🧹 自测演练数据清场工具</el-button>
         <el-button @click="healthDlg = false">关闭</el-button>
         <el-button
           v-if="healthData && healthData.staleTaskCount > 0"
@@ -264,6 +301,49 @@ defineExpose({ load })
           @click="doCleanStaleTasks"
         >
           一键清理 {{ healthData.staleTaskCount }} 条孤儿系统任务
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 自测演练数据安全清场弹窗（仅手动触发 + 二次口令确认） -->
+    <el-dialog v-model="demoDlg" title="🧹 自测演练数据一键清场（只读预览 · 二次确认）" width="580px">
+      <div v-loading="demoLoading">
+        <template v-if="demoPreview">
+          <el-alert type="success" :closable="false" show-icon :title="demoPreview.safetyNote" style="margin-bottom: 12px" />
+          <el-descriptions :column="3" border size="small">
+            <el-descriptions-item label="演练客户">{{ demoPreview.customerCount }} 家</el-descriptions-item>
+            <el-descriptions-item label="演练供应商">{{ demoPreview.supplierCount }} 家</el-descriptions-item>
+            <el-descriptions-item label="演练租赁合同">{{ demoPreview.contractCount }} 份</el-descriptions-item>
+            <el-descriptions-item label="演练采购合同">{{ demoPreview.purchaseContractCount }} 份</el-descriptions-item>
+            <el-descriptions-item label="演练项目">{{ demoPreview.projectCount }} 个</el-descriptions-item>
+            <el-descriptions-item label="演练设备资产">{{ demoPreview.assetCount }} 台/套</el-descriptions-item>
+            <el-descriptions-item label="演练收租单">{{ demoPreview.rentBillCount }} 笔</el-descriptions-item>
+            <el-descriptions-item label="演练银行流水">{{ demoPreview.bankStatementCount }} 条</el-descriptions-item>
+            <el-descriptions-item label="演练凭证">{{ demoPreview.voucherCount }} 张</el-descriptions-item>
+          </el-descriptions>
+          <div v-if="demoPreview.sampleItems.length" class="demo-list">
+            <div class="demo-list-title">本次将清理的隔离演练明细（共 {{ demoPreview.totalCount }} 条）：</div>
+            <div v-for="(item, idx) in demoPreview.sampleItems" :key="idx" class="demo-list-row">· {{ item }}</div>
+          </div>
+          <el-empty v-else description="当前系统中已无【自测演练】隔离测试数据" :image-size="56" />
+          <div v-if="demoPreview.totalCount > 0" style="margin-top: 12px">
+            <div style="font-size: 12px; color: #dc2626; margin-bottom: 6px">
+              若你已确认整套系统验收完毕，请在下方输入 <b>确认清理自测数据</b> 后执行：
+            </div>
+            <el-input v-model="demoConfirmText" placeholder="请输入：确认清理自测数据" />
+          </div>
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="demoDlg = false">暂不清理（继续保留）</el-button>
+        <el-button
+          v-if="demoPreview && demoPreview.totalCount > 0"
+          type="danger"
+          :disabled="demoConfirmText.trim() !== '确认清理自测数据'"
+          :loading="demoExecuting"
+          @click="doExecuteDemoCleanup"
+        >
+          确认清场 ({{ demoPreview.totalCount }} 条)
         </el-button>
       </template>
     </el-dialog>
@@ -325,4 +405,7 @@ defineExpose({ load })
 .ac-val { font-size: 18px; font-weight: 700; color: #0f172a; margin: 4px 0 2px; }
 .ac-sub { font-size: 11.5px; color: #64748b; }
 .ac-bad { color: #dc2626; font-weight: 600; }
+.demo-list { margin-top: 10px; max-height: 160px; overflow-y: auto; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; font-size: 12px; }
+.demo-list-title { font-weight: 600; color: #334155; margin-bottom: 4px; }
+.demo-list-row { color: #475569; line-height: 1.65; }
 </style>

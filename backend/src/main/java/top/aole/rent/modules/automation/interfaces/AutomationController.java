@@ -54,6 +54,13 @@ public class AutomationController {
         return R.ok(engineService.runRule(ruleKey, "MANUAL", true));
     }
 
+    @ApiOperation("一键启用标准托管防打扰模式（每日最多2条聚合简报+红灯单推+月度全自动闭环）")
+    @RequireRole({"老板", "财务"})
+    @PostMapping("/presets/standard-managed")
+    public R<String> applyStandardManagedPreset() {
+        return R.ok(engineService.applyStandardManagedPreset());
+    }
+
     @ApiOperation("外推消息通道列表")
     @RequireRole({"老板", "财务"})
     @GetMapping("/channels")
