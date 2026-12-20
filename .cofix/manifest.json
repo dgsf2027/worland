@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "projectKey": "rent",
+  "displayName": "租赁公司 · 曜石科技",
+  "testMode": "targeted",
+  "verifyCommands": {
+    "backend": "mvn -f backend/pom.xml -s backend/settings.xml -q test",
+    "frontend": "pnpm --dir frontend run typecheck && pnpm --dir frontend run build"
+  },
+  "forbiddenPaths": [
+    ".cofix/",
+    "backend/src/main/resources/db/migration/",
+    "backend/src/main/java/db/migration/",
+    "backend/src/main/resources/application",
+    "backend/pom.xml",
+    "backend/settings.xml",
+    "backend/src/main/java/top/aole/rent/common/auth/",
+    "backend/src/main/java/top/aole/rent/common/sso/",
+    "backend/src/main/java/top/aole/rent/common/config/",
+    "backend/src/main/java/top/aole/rent/common/exception/GlobalExceptionHandler.java",
+    "backend/src/main/java/top/aole/rent/modules/cofix/",
+    "deploy/",
+    "frontend/package.json",
+    "frontend/pnpm-lock.yaml",
+    "frontend/package-lock.json",
+    "frontend/pnpm-workspace.yaml",
+    "frontend/vite.config.",
+    "frontend/tsconfig.json",
+    "frontend/public/vendor/",
+    ".env",
+    "frontend/.env",
+    "deploy/.env"
+  ],
+  "bridge": {
+    "prefix": "/api/v1/cofix",
+    "sdkUrl": "/vendor/cofix-sdk.js",
+    "authScheme": "bearer-jwt-db-verified"
+  }
+}

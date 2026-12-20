@@ -7,7 +7,9 @@ watch(() => route.fullPath, () => { mobileMenuOpen.value = false })
 
 // 2026-08-19 邀请码注册上线:身份来自登录会话(token),不再前端切角色
 import { refreshSession } from '@/api/auth'
-import { clearSession, sessionDisplayName, sessionRole } from '@/utils/session'
+import { clearSession, getToken, sessionDisplayName, sessionRole } from '@/utils/session'
+import CofixDrawer from '@/components/cofix/CofixDrawer.vue'
+import { useCofixBridge } from '@/lib/cofix'
 import BrandLockup from '@/components/BrandLockup.vue'
 import { startHeartbeat } from '@/utils/heartbeat'
 const displayName = sessionDisplayName
@@ -39,7 +41,29 @@ const defaultOpenedMenus = computed(() => {
   return Array.from(open)
 })
 
+const cofix = useCofixBridge()
+
+function syncCofixSession() {
+  const token = getToken()
+  if (token && !route.meta.public) {
+    void cofix.initForSession({
+      token,
+      getActorName: () => sessionDisplayName.value || localStorage.getItem('rent_user_name') || '',
+      getLocationLabel: () => (route.meta.title as string) || route.path || '曜石智能 · 租赁板块',
+    })
+  } else {
+    cofix.teardown()
+  }
+}
+
+function onStorageSync(e: StorageEvent) {
+  if (e.key === null || e.key === 'rent_token') {
+    syncCofixSession()
+  }
+}
+
 async function syncProfile() {
+  syncCofixSession()
   if (route.meta.public) return
   try {
     const profile = await refreshSession()
@@ -48,10 +72,17 @@ async function syncProfile() {
   } catch { /* 登录失效由请求拦截器处理 */ }
 }
 watch(() => route.fullPath, syncProfile, { immediate: true })
-onMounted(() => window.addEventListener('focus', syncProfile))
-onUnmounted(() => window.removeEventListener('focus', syncProfile))
+onMounted(() => {
+  window.addEventListener('focus', syncProfile)
+  window.addEventListener('storage', onStorageSync)
+})
+onUnmounted(() => {
+  window.removeEventListener('focus', syncProfile)
+  window.removeEventListener('storage', onStorageSync)
+})
 function logout() {
   startHeartbeat(null)
+  cofix.teardown()
   clearSession()
   window.location.href = '/login'
 }
@@ -167,6 +198,39 @@ const buildTip = `分支 ${build.branch} · 构建于 ${fmtTime(build.buildTime)
         <button class="mobile-menu-toggle" type="button" :aria-expanded="mobileMenuOpen" @click="mobileMenuOpen = !mobileMenuOpen">{{ mobileMenuOpen ? '✕ 关闭' : '☰ 菜单' }}</button>
         <span class="title">{{ (route.meta.title as string) || '曜石智能 · 租赁板块' }}</span>
         <div class="right">
+          <div v-if="cofix.state.enabled" class="rent-cofix-actions" data-screenshot-ignore="true">
+            <button
+              type="button"
+              class="rent-cofix-btn"
+              data-testid="cofix-open-submit"
+              @click="cofix.openSubmit()"
+            >
+              <span>问题反馈</span>
+            </button>
+            <button
+              type="button"
+              class="rent-cofix-mine"
+              data-testid="cofix-open-mine"
+              @click="cofix.openMine()"
+            >
+              <span>我的反馈</span>
+              <span
+                v-if="cofix.pendingConfirmCount.value > 0"
+                class="rent-cofix-badge"
+                data-testid="cofix-confirm-badge"
+              >{{ cofix.pendingConfirmCount.value }}</span>
+            </button>
+            <button
+              type="button"
+              class="rent-cofix-mobile-btn"
+              data-testid="cofix-mobile-open-mine"
+              title="我的反馈与提报"
+              @click="cofix.openMine()"
+            >
+              <span>反馈</span>
+              <b v-if="cofix.pendingConfirmCount.value > 0" class="rent-cofix-dot" data-testid="cofix-mobile-dot" />
+            </button>
+          </div>
           <span class="env">{{ displayName }}（{{ current }}）</span>
           <el-button size="small" plain @click="logout">退出登录</el-button>
         </div>
@@ -174,6 +238,7 @@ const buildTip = `分支 ${build.branch} · 构建于 ${fmtTime(build.buildTime)
       <el-main>
         <router-view />
       </el-main>
+      <CofixDrawer />
     </el-container>
   </el-container>
 </template>
@@ -294,5 +359,90 @@ html, body, #app { height: 100%; margin: 0; }
   .app-root .app-header .env { color: #666; font-size: 11.5px; }
   .el-dialog { max-width: 94vw !important; }
   .el-drawer { max-width: 96vw !important; }
+}
+
+.rent-cofix-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.rent-cofix-btn,
+.rent-cofix-mine {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.rent-cofix-btn {
+  border: 1px solid var(--brand-obsidian, #1c2434);
+  background: var(--brand-obsidian, #1c2434);
+  color: var(--brand-gold-bright, #f4d38c);
+}
+.rent-cofix-btn:hover {
+  background: var(--brand-graphite, #2c3548);
+}
+.rent-cofix-mine {
+  border: 1px solid #d4c9b5;
+  background: #fff;
+  color: #334155;
+}
+.rent-cofix-mine:hover {
+  background: #faf7f0;
+  border-color: #bfa77a;
+}
+.rent-cofix-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.rent-cofix-mobile-btn {
+  display: none;
+  position: relative;
+  align-items: center;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid #d4c9b5;
+  border-radius: 6px;
+  background: #fff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.rent-cofix-dot {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #dc2626;
+}
+@media (max-width: 820px) {
+  .rent-cofix-btn,
+  .rent-cofix-mine {
+    display: none;
+  }
+  .rent-cofix-mobile-btn {
+    display: inline-flex;
+  }
 }
 </style>

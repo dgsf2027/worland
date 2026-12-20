@@ -33,6 +33,19 @@ public class UserContextFilter extends OncePerRequestFilter {
 
     public static final String HEADER_NAME = "X-User-Name";
     public static final String HEADER_ROLE = "X-User-Role";
+    /** 经 Bearer 令牌签名验证且回源账号表确认启用后的认证上下文属性（占位头 X-User-* 永不写入此属性） */
+    public static final String VERIFIED_AUTH_ATTR = "rent.auth.verified";
+
+    public static final class VerifiedAuth {
+        public final long userId;
+        public final String displayName;
+        public final String role;
+        public VerifiedAuth(long userId, String displayName, String role) {
+            this.userId = userId;
+            this.displayName = displayName;
+            this.role = role;
+        }
+    }
 
     private final AuthTokenService tokenService;
     private final AuthUserMapper userMapper;
@@ -70,6 +83,7 @@ public class UserContextFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         try {
+            request.removeAttribute(VERIFIED_AUTH_ATTR);
             String name = null;
             String role = null;
             Long tokenUserId = null;
@@ -83,6 +97,9 @@ public class UserContextFilter extends OncePerRequestFilter {
                         tokenUserId = current.getId();
                         name = current.getDisplayName();
                         role = current.getRole();
+                        if (current.getId() != null && current.getId() > 0) {
+                            request.setAttribute(VERIFIED_AUTH_ATTR, new VerifiedAuth(current.getId(), current.getDisplayName(), current.getRole()));
+                        }
                     }
                 }
             }

@@ -90,3 +90,12 @@ rent:
     secret: ${RENT_AUTH_SECRET:rent-dev-secret-change-me}     # 生产必须配 RENT_AUTH_SECRET
     token-ttl-seconds: 2592000
     placeholder-headers-enabled: ${RENT_PLACEHOLDER_HEADERS:false}   # true 才信任 X-User-* 占位头(仅本地开发)
+
+# 共修指挥台同源 HMAC 桥接（默认关闭；生产经 .env 注入独立密钥启用；projectKey=rent 与 sdkUrl=/vendor/cofix-sdk.js 代码固化防错配）
+cofix:
+  bridge:
+    enabled: ${COFIX_BRIDGE_ENABLED:false}
+    base-url: ${COFIX_BRIDGE_BASE_URL:http://host.docker.internal:8780}
+    secret: ${COFIX_BRIDGE_SECRET:}
+    timeout-ms: ${COFIX_BRIDGE_TIMEOUT_MS:12000}
+    public-base-url: ${COFIX_BRIDGE_PUBLIC_BASE_URL:}

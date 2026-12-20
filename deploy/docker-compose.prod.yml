@@ -58,6 +58,11 @@ services:
       LLM_VISION_MODEL: ${LLM_VISION_MODEL:-}
       LLM_TIMEOUT_MS: ${LLM_TIMEOUT_MS:-30000}
       LLM_TRUST_ALL_SSL: ${LLM_TRUST_ALL_SSL:-true}
+      COFIX_BRIDGE_ENABLED: ${COFIX_BRIDGE_ENABLED:-false}
+      COFIX_BRIDGE_BASE_URL: ${COFIX_BRIDGE_BASE_URL:-http://host.docker.internal:8780}
+      COFIX_BRIDGE_SECRET: ${COFIX_BRIDGE_SECRET:-}
+      COFIX_BRIDGE_TIMEOUT_MS: ${COFIX_BRIDGE_TIMEOUT_MS:-12000}
+      COFIX_BRIDGE_PUBLIC_BASE_URL: ${COFIX_BRIDGE_PUBLIC_BASE_URL:-}
     volumes:
       - ./storage:/app/storage
     # 容器内访问宿主上的 portal-server(SSO_PORTAL_BASE_URL=http://host.docker.internal:18151/api);Docker Desktop 自带,Linux 需此映射
