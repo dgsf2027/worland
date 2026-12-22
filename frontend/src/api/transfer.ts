@@ -19,6 +19,10 @@ export interface TransferItem {
   approvedAt?: string
   bizTime?: string
   remark?: string
+  invoiceNo?: string
+  invoiceDate?: string
+  invoiceType?: string
+  confirmationSigned?: boolean
 }
 
 export interface TransferLineItem {
@@ -75,4 +79,16 @@ export function disposeAsset(body: Record<string, any>): Promise<TransferResult>
 }
 export function redeployAsset(body: Record<string, any>): Promise<TransferResult> {
   return request.post('/rent/transfer/redeploy', body)
+}
+export function updateTransferInvoice(
+  id: number,
+  body: {
+    invoiceNo?: string
+    invoiceDate?: string
+    invoiceType?: string
+    confirmationSigned?: boolean
+    remark?: string
+  },
+): Promise<TransferItem> {
+  return request.put(`/rent/transfer/${id}/invoice`, body)
 }

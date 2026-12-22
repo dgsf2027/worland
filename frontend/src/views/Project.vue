@@ -134,10 +134,10 @@ const form = reactive<Record<string, any>>({
   deliveryContact: '',
   warrantyYears: 5,
   quotePrincipal: undefined,
-  quoteAnnualRate: 0.12,
+  quoteAnnualRate: 0.20,
   quoteTermMonths: 60,
   quoteMonthRent: undefined,
-  quoteBuyoutPrice: 1,
+  quoteBuyoutPrice: undefined,
   remark: '',
 })
 
@@ -158,10 +158,10 @@ function resetForm() {
     deliveryContact: '',
     warrantyYears: 5,
     quotePrincipal: undefined,
-    quoteAnnualRate: 0.12,
+    quoteAnnualRate: 0.20,
     quoteTermMonths: 60,
     quoteMonthRent: undefined,
-    quoteBuyoutPrice: 1,
+    quoteBuyoutPrice: undefined,
     remark: '',
   })
 }
@@ -587,8 +587,8 @@ onMounted(async () => {
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="期末留购价(元)">
-              <el-input-number v-model="form.quoteBuyoutPrice" :min="0" :precision="2" style="width: 100%" />
+            <el-form-item label="期末优先购买价(元)">
+              <el-input-number v-model="form.quoteBuyoutPrice" :min="0" :precision="2" placeholder="默认按评估原值 5%" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="24">

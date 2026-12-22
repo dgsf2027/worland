@@ -3,6 +3,7 @@ package top.aole.rent.modules.transfer.dto;
 import lombok.Data;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -21,6 +22,20 @@ public class TransferDtos {
         private List<LineInput> lines;
         /** 名义价守卫触发时的低价理由(强制审批要求) */
         private String approvalReason;
+        private String remark;
+        /** 二手设备销售专票号（可选，可买断后 10 工作日内补录） */
+        private String invoiceNo;
+        private LocalDate invoiceDate;
+        private String invoiceType;
+        private Boolean confirmationSigned;
+    }
+
+    @Data
+    public static class DeliveryInvoiceRequest {
+        private String invoiceNo;
+        private LocalDate invoiceDate;
+        private String invoiceType;
+        private Boolean confirmationSigned;
         private String remark;
     }
 
@@ -69,6 +84,10 @@ public class TransferDtos {
         private LocalDateTime approvedAt;
         private LocalDateTime bizTime;
         private String remark;
+        private String invoiceNo;
+        private LocalDate invoiceDate;
+        private String invoiceType;
+        private Boolean confirmationSigned;
     }
 
     @Data

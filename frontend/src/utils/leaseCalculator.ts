@@ -2,7 +2,7 @@
  * Amounts in yuan; input rates in percent. No persistence or network calls. */
 export interface LeaseInput {
   contractPrice: number; purchasePrice: number; depositPercent: number; residualPercent: number
-  annualRatePercent: number; years: number; frequency: 12 | 4 | 2 | 1; mode: 'a' | 'b' | 'c'; refundDeposit: boolean
+  annualRatePercent: number; years: number; frequency: 12 | 4 | 2 | 1; mode: 'a' | 'b' | 'c' | 'd'; refundDeposit: boolean
   /** 留购价输入模式：percent=按残值比例%(默认)，amount=按固定金额(如1.00元名义留购) */
   residualMode?: 'percent' | 'amount'
   residualAmount?: number
@@ -18,6 +18,7 @@ export interface LeasePeriod {
   closingBalance: number; residual: number; depositRefund: number; cashFlow: number; cumulativeCashFlow: number
 }
 export const INTEREST_MODES = [
+  { value: 'd', label: 'D · 总支出不变（期末残值外置·正式合同口径）', description: '先按合同原值与名义年化算全额等额本息总还款额，将期末5%公允残值拆出作为买断款，余款均摊为固定月租（月租 = 全额PMT − 残值÷期数）。' },
   { value: 'a', label: 'A · 扣残值后等额本息', description: '计息本金 = 合同总价 − 期末留购价，期末另收留购价。' },
   { value: 'b', label: 'B · 全额等额本息＋留购', description: '按合同总价计算等额本息，期末另收留购价。' },
   { value: 'c', label: 'C · 平息', description: '总利息 = 合同总价 × 名义年化利率 × 租期年数，按期均摊。' },
@@ -116,15 +117,30 @@ export function calculateLease(input: LeaseInput) {
   const error = validateLeaseInput(input)
   if (error) throw new Error(error)
   const q = { ...input }, periods = Math.round(q.years * q.frequency)
-  const deposit = q.contractPrice * q.depositPercent / 100
+  const deposit = roundMoney(q.contractPrice * q.depositPercent / 100)
   const residual = q.residualMode === 'amount'
     ? roundMoney(q.residualAmount ?? 0)
-    : q.contractPrice * q.residualPercent / 100
+    : roundMoney(q.contractPrice * q.residualPercent / 100)
   const annualRate = q.annualRatePercent / 100, periodRate = annualRate / q.frequency
-  const base = q.mode === 'a' ? q.contractPrice - residual : q.contractPrice
-  const exactRent = q.mode === 'c' ? q.contractPrice * (1 + annualRate * q.years) / periods
-    : periodRate === 0 ? base / periods : base * periodRate / (1 - Math.pow(1 + periodRate, -periods))
-  const rent = roundMoney(exactRent)
+  const base = (q.mode === 'a' || q.mode === 'd') ? roundMoney(q.contractPrice - residual) : q.contractPrice
+  let exactRent: number
+  if (q.mode === 'c') {
+    exactRent = q.contractPrice * (1 + annualRate * q.years) / periods
+  } else if (q.mode === 'd') {
+    const fullPmt = periodRate === 0
+      ? q.contractPrice / periods
+      : q.contractPrice * periodRate / (1 - Math.pow(1 + periodRate, -periods))
+    // 以原全额等额本息四舍五入到分的月租为基准，扣除期末 5% 残值后均摊至 N 期，并向下取整到分确保总支出不超原方案
+    const origRent = roundMoney(fullPmt)
+    exactRent = Math.max(0, (origRent * periods - residual) / periods)
+  } else {
+    exactRent = periodRate === 0 ? base / periods : base * periodRate / (1 - Math.pow(1 + periodRate, -periods))
+  }
+  // 模式 D 保证「含买断总支出 ≤ 原全额等额本息总支出」，因此月租向下取整到分（与两份正式履约合同完全一致）
+  const rent = q.mode === 'd'
+    ? Math.floor(exactRent * 100 + 1e-9) / 100
+    : roundMoney(exactRent)
+  const totalCustomerOutlay = roundMoney(rent * periods + residual + (q.refundDeposit ? 0 : deposit))
   const cashFlows = [-q.purchasePrice + deposit, ...Array<number>(periods).fill(rent)]
   cashFlows[periods] += residual - (q.refundDeposit ? deposit : 0)
   const customerCashFlows = [q.contractPrice - deposit, ...Array<number>(periods).fill(-rent)]
@@ -152,7 +168,7 @@ export function calculateLease(input: LeaseInput) {
   const nonzeroFlows = cashFlows.filter(v => v !== 0)
   return {
     input: q, periods, deposit, residual, base, periodRate, exactRent, rent, rows, cashFlows, customerCashFlows,
-    totalRent: roundMoney(rent * periods), totalInterest: roundMoney(sumInterest), totalPrincipal: roundMoney(sumPrincipal), profit, equity,
+    totalRent: roundMoney(rent * periods), totalCustomerOutlay, totalInterest: roundMoney(sumInterest), totalPrincipal: roundMoney(sumPrincipal), profit, equity,
     returnOnEquity: equity > 0 ? profit / equity : null, periodIrr,
     effectiveAnnualIrr: periodIrr === null ? null : finiteOrNull(Math.pow(1 + periodIrr, q.frequency) - 1),
     nominalAnnualIrr: periodIrr === null ? null : finiteOrNull(periodIrr * q.frequency),

@@ -265,7 +265,8 @@ public class ContractService {
         BigDecimal monthRent = c.getMonthRent();
         BigDecimal principalBase = c.getFinalDealPrice() != null ? c.getFinalDealPrice() : c.getEquipmentTotal();
         boolean splitAmort = c.getLeaseAnnualRate() != null && principalBase != null && principalBase.signum() > 0;
-        if (splitAmort && "a".equalsIgnoreCase(c.getInterestMode()) && c.getEndTransferPrice() != null) {
+        if (splitAmort && ("a".equalsIgnoreCase(c.getInterestMode()) || "d".equalsIgnoreCase(c.getInterestMode()))
+                && c.getEndTransferPrice() != null) {
             principalBase = principalBase.subtract(c.getEndTransferPrice()).max(BigDecimal.ZERO);
         }
         BigDecimal balance = splitAmort ? principalBase.setScale(2, RoundingMode.HALF_UP) : null;

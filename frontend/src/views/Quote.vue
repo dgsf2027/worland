@@ -9,14 +9,14 @@ const router = useRouter()
 const defaults = () => ({
   contractPrice: undefined as number | undefined,
   purchasePrice: undefined as number | undefined,
-  depositPercent: 10,
+  depositPercent: 0,
   residualMode: 'percent' as 'percent' | 'amount',
-  residualPercent: 10,
+  residualPercent: 5,
   residualAmount: 1,
-  annualRatePercent: 25,
+  annualRatePercent: 20,
   years: 5,
   frequency: 12 as LeaseInput['frequency'],
-  mode: 'a' as LeaseInput['mode'],
+  mode: 'd' as LeaseInput['mode'],
   refundDeposit: true,
   startDate: '',
   firstPayDate: '',
@@ -44,35 +44,85 @@ const columns = [
   { key: 'cumulativeCashFlow', label: '累计现金流' },
 ]
 const metrics = computed(() => result.value ? [
-  { label: '每期租金', value: money(result.value.rent), note: `每${periodUnit.value}支付，共 ${result.value.periods} 期` },
-  { label: '累计租金', value: money(result.value.totalRent), note: '不含押金和期末留购价' },
-  { label: '全期净收益', value: money(result.value.profit), note: '全部现金流合计，未扣税费及运营成本' },
+  { label: '固定含税月租', value: money(result.value.rent), note: `每${periodUnit.value}支付，共 ${result.value.periods} 期（3%租赁专票）` },
+  { label: '累计租金合计', value: money(result.value.totalRent), note: `不含期末买断款 ${money(result.value.residual)}` },
+  { label: '含买断总支出', value: money(result.value.totalCustomerOutlay), note: `累计租金 + 期末5%残值 ${money(result.value.residual)}（二手专票）` },
+  { label: '全期净收益', value: money(result.value.profit), note: `按实采价 ${money(result.value.input.purchasePrice)} 测算，未扣税费` },
   { label: '自有资金占用', value: money(result.value.equity), note: '实际采购价 − 起租押金' },
-  { label: '真实年化 · 有效', value: percent(result.value.effectiveAnnualIrr), note: '(1 + 每期 IRR)^每年期数 − 1' },
-  { label: '真实年化 · 名义', value: percent(result.value.nominalAnnualIrr), note: '每期 IRR × 每年期数' },
-  { label: '总回报率', value: percent(result.value.returnOnEquity), note: '全期净收益 ÷ 自有资金占用' },
-  { label: '承租方实际承担年化', value: percent(result.value.customerAnnualIrr), note: '以合同总价作为融资额，按有效年化计算' },
+  { label: '出租方真实年化 · 有效', value: percent(result.value.effectiveAnnualIrr), note: '含集采差价：(1 + 每期IRR)^每年期数 − 1' },
+  { label: '总回报率 (ROE)', value: percent(result.value.returnOnEquity), note: '全期净收益 ÷ 自有资金占用' },
+  { label: '承租方实际承担年化', value: percent(result.value.customerAnnualIrr), note: '以合同评估原值为基准，按有效年化计算' },
 ] : [])
 
 function reset() { Object.assign(form, defaults()) }
 
-function applyYunshanPreset() {
+/** 正式履约模板 1：云山快仓 · 112格口立体智能播种墙（36期 · 评估原值258,597.33 · 实采222,662.47 · 5%残值） */
+function applySorterPreset() {
   Object.assign(form, {
-    contractPrice: 280000,
-    purchasePrice: 280000,
+    contractPrice: 258597.33,
+    purchasePrice: 222662.47,
     depositPercent: 0,
-    residualMode: 'amount',
-    residualPercent: 0,
-    residualAmount: 1,
+    residualMode: 'percent',
+    residualPercent: 5,
+    residualAmount: 12929.87,
     annualRatePercent: 20,
-    years: 5,
+    years: 3,
     frequency: 12,
-    mode: 'b',
+    mode: 'd',
     refundDeposit: true,
     startDate: '2026-10-01',
     firstPayDate: '2026-11-15',
     payDayOfMonth: 15,
   })
+}
+
+/** 正式履约模板 2：云山快仓 · 茶塘园区重型货架（60期 · 评估原值280,000 · 实采280,000 · 5%残值） */
+function applyRackPreset() {
+  Object.assign(form, {
+    contractPrice: 280000,
+    purchasePrice: 280000,
+    depositPercent: 0,
+    residualMode: 'percent',
+    residualPercent: 5,
+    residualAmount: 14000,
+    annualRatePercent: 20,
+    years: 5,
+    frequency: 12,
+    mode: 'd',
+    refundDeposit: true,
+    startDate: '2026-10-01',
+    firstPayDate: '2026-11-15',
+    payDayOfMonth: 15,
+  })
+}
+
+/** 导出合同附件二《租金及残值支付计划表》CSV */
+function exportScheduleCsv() {
+  if (!result.value) return
+  const r = result.value
+  const lines = ['期数,约定付款日期,款项性质,当期应付(元),累计已付(元),发票开具类型与金额']
+  let acc = 0
+  for (const row of r.rows) {
+    acc = Math.round((acc + row.rent) * 100) / 100
+    const kind = row.period === r.periods ? '末期月租金' : '月租金'
+    lines.push(`第 ${row.period} 期,${row.dueDate || ''},${kind},${row.rent.toFixed(2)},${acc.toFixed(2)},有形动产租赁专票(${row.rent.toFixed(2)}元)`)
+  }
+  if (r.residual > 0) {
+    const finalTotal = Math.round((acc + r.residual) * 100) / 100
+    const lastDue = r.rows[r.rows.length - 1]?.dueDate || ''
+    const resLabel = form.residualMode === 'percent' ? `${form.residualPercent}%残值购买款` : '期末残值购买款'
+    lines.push(`期末买断,${lastDue},${resLabel},${r.residual.toFixed(2)},${finalTotal.toFixed(2)},二手设备销售专票(${r.residual.toFixed(2)}元)`)
+  }
+  const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `租金及残值支付计划表_${r.periods}期.csv`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 10000)
+  ElMessage.success('已导出合同附件二《租金及残值支付计划表》CSV')
 }
 
 function createContractFromQuote() {
@@ -82,7 +132,7 @@ function createContractFromQuote() {
   }
   const r = result.value
   const draft = {
-    nature: '设备融资租赁',
+    nature: '有形动产经营租赁',
     equipmentTotal: form.contractPrice,
     finalDealPrice: form.contractPrice,
     termMonths: r.periods,
@@ -106,7 +156,7 @@ function createContractFromQuote() {
     })),
   }
   sessionStorage.setItem('worland_quote_draft', JSON.stringify(draft))
-  ElMessage.success('已带入测算方案（含本息摊还计划），请补充客户与设备后签约')
+  ElMessage.success('已带入测算方案（有形动产经营租赁 + 5% 残值购买权），请补充客户与设备后签约')
   router.push({ path: '/contract', query: { fromQuote: '1' } })
 }
 </script>
@@ -117,9 +167,10 @@ function createContractFromQuote() {
       <template #header>
         <div class="panel-header">
           <strong>设备租赁收益率测算</strong>
-          <div>
-            <el-button text type="primary" size="small" @click="applyYunshanPreset">等额本息1元留购模板</el-button>
-            <el-button text @click="reset">重置</el-button>
+          <div class="preset-btns">
+            <el-button text type="primary" size="small" @click="applySorterPreset">播种墙36期·5%残值</el-button>
+            <el-button text type="success" size="small" @click="applyRackPreset">货架60期·5%残值</el-button>
+            <el-button text size="small" @click="reset">重置</el-button>
           </div>
         </div>
       </template>
@@ -221,8 +272,14 @@ function createContractFromQuote() {
           <el-alert v-if="result.multipleSignChanges" title="现金流多次变号，IRR 可能存在多个解；优先显示搜索区间内找到的非负根，请结合净收益核对。" type="warning" :closable="false" />
           <el-alert v-if="result.equity <= 0 || result.periodIrr === null" title="自有资金占用非正或未找到有效 IRR 时，相应收益率显示“—”，请结合逐期现金流判断。" type="info" :closable="false" />
         </el-card>
-        <el-card header="逐期现金流与摊还明细">
-          <p class="formula">起租日：采购支出 {{ money(result.input.purchasePrice) }}，收取押金 {{ money(result.deposit) }}，净现金流 {{ money(result.cashFlows[0]) }}。</p>
+        <el-card>
+          <template #header>
+            <div class="panel-header">
+              <strong>逐期现金流与摊还明细（附件二计划表）</strong>
+              <el-button size="small" plain @click="exportScheduleCsv">📥 导出附件二 CSV</el-button>
+            </div>
+          </template>
+          <p class="formula">起租日：实际采购支出 {{ money(result.input.purchasePrice) }}，合同评估原值 {{ money(result.input.contractPrice) }}，收取押金 {{ money(result.deposit) }}，净现金流 {{ money(result.cashFlows[0]) }}。</p>
           <el-table :data="result.rows" border stripe max-height="480" style="width:100%">
             <el-table-column prop="period" label="期数" width="65" fixed />
             <el-table-column v-if="hasDueDate" prop="dueDate" label="付款日期" width="115" fixed />
@@ -230,7 +287,7 @@ function createContractFromQuote() {
               <template #default="{ row }">{{ money(row[col.key]) }}</template>
             </el-table-column>
           </el-table>
-          <p class="muted">累计租金 {{ money(result.totalRent) }} = 本金 {{ money(result.totalPrincipal) }} + 利息 {{ money(result.totalInterest) }}。留购价和退还押金在末期现金流中单独计入。</p>
+          <p class="muted">累计租金 {{ money(result.totalRent) }}（3%有形动产租赁专票）+ 期末残值购买款 {{ money(result.residual) }}（二手设备销售专票）= 客户总支出 {{ money(result.totalCustomerOutlay) }}。</p>
         </el-card>
       </template>
     </div>

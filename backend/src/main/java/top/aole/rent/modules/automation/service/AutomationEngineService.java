@@ -662,14 +662,26 @@ public class AutomationEngineService {
                         custName, ctNo, b.getPeriodNo() == null ? 0 : b.getPeriodNo(), fmt(unpaid), b.getDueDate(), overdueDays, fmt(penalty));
             } else if (overdueDays < 15) {
                 level = "T+7罚息升级";
-                notice = String.format("【正式催款通知】%s：贵司合同 %s 第 %d 期租金 ¥%s 已逾期 %d 天，按合同约定每日 %s%% 计收违约金 ¥%s，合计应付 ¥%s。请务必于 3 个工作日内结清，避免升级处理。",
+                notice = String.format("【正式催款通知】%s：贵司合同 %s 第 %d 期租金 ¥%s 已逾期 %d 天，按合同7.1条约定每日 %s%% 计收违约金 ¥%s，合计应付 ¥%s。请务必于 3 个工作日内汇入我司对公账户（广州市曜石智能科技有限公司，工行广州白云新城支行 3602114109100492058），避免升级处理。",
                         custName, ctNo, b.getPeriodNo() == null ? 0 : b.getPeriodNo(), fmt(unpaid), overdueDays,
                         dailyRate.multiply(BigDecimal.valueOf(100)).stripTrailingZeros().toPlainString(),
                         fmt(penalty), fmt(unpaid.add(penalty)));
-            } else {
+            } else if (overdueDays < 30) {
                 level = "T+15锁机收回预警";
-                notice = String.format("【紧急催告函】%s：贵司合同 %s 第 %d 期租金 ¥%s 已严重逾期 %d 天（含违约金合计 ¥%s）。根据租赁合同物权条款，如 48 小时内未结清，我司将依法启动设备锁机/现场收回程序。",
-                        custName, ctNo, b.getPeriodNo() == null ? 0 : b.getPeriodNo(), fmt(unpaid), overdueDays, fmt(unpaid.add(penalty)));
+                notice = String.format("【紧急催告函】%s：贵司合同 %s 第 %d 期租金 ¥%s 已严重逾期 %d 天（含日%s%%违约金合计 ¥%s）。根据租赁合同第3.4条与第7.1条，逾期满 30 日我司有权单方解除合同、收回设备并取消期末5%%优先购买权，请 48 小时内结清。",
+                        custName, ctNo, b.getPeriodNo() == null ? 0 : b.getPeriodNo(), fmt(unpaid), overdueDays,
+                        dailyRate.multiply(BigDecimal.valueOf(100)).stripTrailingZeros().toPlainString(), fmt(unpaid.add(penalty)));
+            } else {
+                level = "T+30解约收回预警";
+                BigDecimal remainingRentEst = ZERO;
+                if (c != null && c.getMonthRent() != null && c.getTermMonths() != null && b.getPeriodNo() != null) {
+                    int remPeriods = Math.max(0, c.getTermMonths() - b.getPeriodNo());
+                    remainingRentEst = c.getMonthRent().multiply(BigDecimal.valueOf(remPeriods)).setScale(2, RoundingMode.HALF_UP);
+                }
+                BigDecimal lossCap = remainingRentEst.multiply(new BigDecimal("0.20")).setScale(2, RoundingMode.HALF_UP);
+                notice = String.format("【解除合同与收回通知】%s：贵司合同 %s 第 %d 期租金 ¥%s 已逾期 %d 天（超过30日，含违约金合计 ¥%s）。依据合同第3.4条及第7.1条，贵司已丧失期末5%%优先购买权与续租权，我司有权单方解除合同、收回租赁物，并依法主张未履行期租金20%%上限的闲置及拆装损失（约 ¥%s）。",
+                        custName, ctNo, b.getPeriodNo() == null ? 0 : b.getPeriodNo(), fmt(unpaid), overdueDays,
+                        fmt(unpaid.add(penalty)), fmt(lossCap));
             }
 
             AutomationDtos.CollectionNotice cn = new AutomationDtos.CollectionNotice();
@@ -943,11 +955,14 @@ public class AutomationEngineService {
                         long daysLeft = ChronoUnit.DAYS.between(today, endDate);
                         Customer cust = a.getCurrentHolderCustomerId() == null ? null : customerMapper.selectById(a.getCurrentHolderCustomerId());
                         String custName = cust != null ? cust.getName() : "承租客户";
+                        String stageHint = daysLeft <= 15
+                                ? "【T-15买断通知节点】请确认是否按5%残值(¥" + fmt(c.getEndTransferPrice()) + ")书面通知优先购买并准备二手专票"
+                                : "【T-30续租/退还节点】请提前确认续租申请、5%残值买断(¥" + fmt(c.getEndTransferPrice()) + ")或退还拆装";
                         String title = custName + " · 资产 " + a.getSerialNo() + "（合同 " + c.getNo() + "）"
                                 + (daysLeft < 0 ? "已到期 " + Math.abs(daysLeft) + " 天" : "将于 " + endDate + " 到期（剩 " + daysLeft + " 天）")
-                                + "，请确认 1元留购/续租/拆架收回";
+                                + " · " + stageHint;
                         taskService.systemDispatch("长租到期提醒", title, "业务", "asset_contract_expiry",
-                                a.getId(), endDate, daysLeft <= 7 ? "高" : "中");
+                                a.getId(), endDate, daysLeft <= 15 ? "高" : "中");
                         longMd.append("- [长租到期] ").append(title).append("\n");
                         longTermExpiryHits++;
                     }

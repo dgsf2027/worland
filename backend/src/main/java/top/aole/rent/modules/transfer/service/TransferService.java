@@ -123,6 +123,11 @@ public class TransferService {
         order.setOperatorId(currentUserId());
         order.setBizTime(LocalDateTime.now());
         order.setRemark(req.getRemark());
+        order.setInvoiceNo(req.getInvoiceNo() == null || req.getInvoiceNo().trim().isEmpty() ? null : req.getInvoiceNo().trim());
+        order.setInvoiceDate(req.getInvoiceDate());
+        order.setInvoiceType(req.getInvoiceType() == null || req.getInvoiceType().trim().isEmpty()
+                ? "二手设备销售专票" : req.getInvoiceType().trim());
+        order.setConfirmationSigned(Boolean.TRUE.equals(req.getConfirmationSigned()) ? 1 : 0);
         orderMapper.insert(order);
 
         List<String> nominalHits = new ArrayList<>();
@@ -158,7 +163,7 @@ public class TransferService {
             line.setGain(gain);
             line.setNominalFlag(nominal ? 1 : 0);
             if (agreedBuyout) {
-                line.setRemark("按合同约定留购价(" + c.getEndTransferPrice() + "元)正常履约过户");
+                line.setRemark("按合同约定5%残值/留购价(" + c.getEndTransferPrice() + "元)正常履约过户");
             }
             lineMapper.insert(line);
             if (nominal) {
@@ -451,7 +456,40 @@ public class TransferService {
         it.setApprovedAt(o.getApprovedAt());
         it.setBizTime(o.getBizTime());
         it.setRemark(o.getRemark());
+        it.setInvoiceNo(o.getInvoiceNo());
+        it.setInvoiceDate(o.getInvoiceDate());
+        it.setInvoiceType(o.getInvoiceType());
+        it.setConfirmationSigned(Integer.valueOf(1).equals(o.getConfirmationSigned()));
         return it;
+    }
+
+    /** 补录/更新买断交割信息（二手设备销售专票号、开票日、《二手设备所有权转移确认书》签署状态 · V136）。 */
+    @Transactional
+    public TransferDtos.TransferItem updateDeliveryInvoice(Long id, TransferDtos.DeliveryInvoiceRequest req) {
+        TransferOrder o = load(id);
+        if (req != null) {
+            if (req.getInvoiceNo() != null) {
+                String trimmed = req.getInvoiceNo().trim();
+                o.setInvoiceNo(trimmed.isEmpty() ? null : trimmed);
+            }
+            if (req.getInvoiceDate() != null) {
+                o.setInvoiceDate(req.getInvoiceDate());
+            }
+            if (req.getInvoiceType() != null && !req.getInvoiceType().trim().isEmpty()) {
+                o.setInvoiceType(req.getInvoiceType().trim());
+            }
+            if (req.getConfirmationSigned() != null) {
+                o.setConfirmationSigned(Boolean.TRUE.equals(req.getConfirmationSigned()) ? 1 : 0);
+            }
+            if (req.getRemark() != null) {
+                o.setRemark(appendRemark(o.getRemark(), req.getRemark().trim()));
+            }
+        }
+        orderMapper.updateById(o);
+        auditLogService.record("登记买断二手专票与过户确认书", "transfer_order", id, AuditLogService.EXECUTED,
+                o.getNo() + " 票号=" + (o.getInvoiceNo() == null ? "—" : o.getInvoiceNo())
+                        + " 确认书=" + (Integer.valueOf(1).equals(o.getConfirmationSigned()) ? "已签署" : "待签署"));
+        return toItem(o);
     }
 
     /** 设备显示名:品类 · 型号(型号为空退回序列号);设备已删返回「#id」。 */

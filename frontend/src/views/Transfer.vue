@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   fetchTransfers, fetchTransferDetail, createExpiryTransfer, approveTransfer,
-  disposeAsset, redeployAsset,
+  disposeAsset, redeployAsset, updateTransferInvoice,
   type TransferItem, type TransferDetail, type TransferResult,
 } from '@/api/transfer'
 import { fetchAssets, type AssetListItem } from '@/api/asset'
@@ -53,8 +53,16 @@ async function openDetail(id: number) {
 }
 
 // ---- 到期转让:从合同列表里选,选中后列出该合同挂载的设备 ----
-const expiryForm = reactive<{ contractId?: number; approvalReason: string; remark: string }>({
-  approvalReason: '', remark: '',
+const expiryForm = reactive<{
+  contractId?: number
+  approvalReason: string
+  remark: string
+  invoiceNo: string
+  invoiceDate: string
+  invoiceType: string
+  confirmationSigned: boolean
+}>({
+  approvalReason: '', remark: '', invoiceNo: '', invoiceDate: '', invoiceType: '二手设备销售专票', confirmationSigned: false,
 })
 const contracts = ref<ContractListItem[]>([])
 const contractsLoading = ref(false)
@@ -81,14 +89,63 @@ async function loadContractAssets(contractId?: number) {
 const lastResult = ref<TransferResult | null>(null)
 async function submitExpiry() {
   if (!expiryForm.contractId) { ElMessage.warning('请先选择合同'); return }
-  const body: Record<string, any> = { contractId: expiryForm.contractId }
+  const body: Record<string, any> = {
+    contractId: expiryForm.contractId,
+    invoiceType: expiryForm.invoiceType || '二手设备销售专票',
+    confirmationSigned: expiryForm.confirmationSigned,
+  }
   if (expiryForm.approvalReason) body.approvalReason = expiryForm.approvalReason
   if (expiryForm.remark) body.remark = expiryForm.remark
+  if (expiryForm.invoiceNo.trim()) body.invoiceNo = expiryForm.invoiceNo.trim()
+  if (expiryForm.invoiceDate) body.invoiceDate = expiryForm.invoiceDate
   const r = await createExpiryTransfer(body)
   lastResult.value = r
   if (r.needApproval) ElMessage.warning('名义价守卫触发 → 待审批')
-  else ElMessage.success('到期转让已过账')
+  else ElMessage.success('到期优先购买转让已过账')
   loadList()
+}
+
+// ---- 二手设备销售专票 & 权属转移确认书补录 ----
+const invoiceDialog = reactive({
+  visible: false,
+  saving: false,
+  id: 0,
+  no: '',
+  invoiceNo: '',
+  invoiceDate: '',
+  invoiceType: '二手设备销售专票',
+  confirmationSigned: false,
+  remark: '',
+})
+function openInvoiceDialog(row: TransferItem) {
+  invoiceDialog.id = row.id
+  invoiceDialog.no = row.no
+  invoiceDialog.invoiceNo = row.invoiceNo || ''
+  invoiceDialog.invoiceDate = row.invoiceDate || ''
+  invoiceDialog.invoiceType = row.invoiceType || '二手设备销售专票'
+  invoiceDialog.confirmationSigned = Boolean(row.confirmationSigned)
+  invoiceDialog.remark = ''
+  invoiceDialog.visible = true
+}
+async function submitInvoice() {
+  invoiceDialog.saving = true
+  try {
+    await updateTransferInvoice(invoiceDialog.id, {
+      invoiceNo: invoiceDialog.invoiceNo.trim() || undefined,
+      invoiceDate: invoiceDialog.invoiceDate || undefined,
+      invoiceType: invoiceDialog.invoiceType || '二手设备销售专票',
+      confirmationSigned: invoiceDialog.confirmationSigned,
+      remark: invoiceDialog.remark.trim() || undefined,
+    })
+    ElMessage.success('二手设备销售专票与确认书状态已更新')
+    invoiceDialog.visible = false
+    await loadList()
+    if (detail.value && detail.value.order.id === invoiceDialog.id) {
+      await openDetail(invoiceDialog.id)
+    }
+  } finally {
+    invoiceDialog.saving = false
+  }
 }
 
 // ---- 审批 ----
@@ -182,33 +239,51 @@ onMounted(() => {
           <el-table-column label="处置损益" width="120" align="right">
             <template #default="{ row }"><span :class="(row.totalGain ?? 0) >= 0 ? 'up' : 'warn'">{{ money(row.totalGain) }}</span></template>
           </el-table-column>
-          <el-table-column label="状态" width="90">
+          <el-table-column label="状态" width="110">
             <template #default="{ row }">
               <el-tag :type="(statusTag[row.status] as any) || 'info'" size="small">{{ row.status }}</el-tag>
               <el-tag v-if="row.needApproval" type="danger" size="small" style="margin-left:3px">名义价</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="90">
+          <el-table-column label="二手专票 / 确认书" min-width="175">
+            <template #default="{ row }">
+              <div v-if="row.invoiceNo">
+                <span>{{ row.invoiceNo }}</span>
+                <span v-if="row.invoiceDate" class="mini2"> · {{ row.invoiceDate }}</span>
+              </div>
+              <span v-else class="muted">未登记专票</span>
+              <div>
+                <el-tag :type="row.confirmationSigned ? 'success' : 'info'" size="small">
+                  {{ row.confirmationSigned ? '确认书已签' : '确认书未签' }}
+                </el-tag>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="140">
             <template #default="{ row }">
               <el-button v-if="row.status === '待审批'" link type="warning" size="small" @click="onApprove(row)">审批过账</el-button>
+              <el-button v-if="row.type === '转让' || row.type === '二手'" link type="primary" size="small" @click="openInvoiceDialog(row)">二手专票</el-button>
             </template>
           </el-table-column>
         </el-table>
-        <div class="mini">P0-A 拆头+逐台行；book_value 处置时快照不回写；gain=转让价−账面；残值凭证并入分期收款销售计税(税务账)+经营口径处置损益(经营账)。</div>
+        <div class="mini">P0-A 拆头+逐台行；book_value 处置时快照不回写；gain=转让价−账面；期末 5% 优先购买须在届满后 10 个工作日内收款、开具二手设备销售专票并签署《二手设备所有权转移确认书》。</div>
       </el-tab-pane>
 
       <!-- ============ 到期转让 ============ -->
       <el-tab-pane label="到期转让(挂合同)" name="expiry">
         <div class="panel">
-          <h4>到期转让：挂合同 N 台 → 逐台残值凭证 + 资产出账(→已转让) → 合同关闭</h4>
+          <h4>到期优先购买转让（5% 公允残值）：挂合同 N 台 → 逐台残值凭证 + 资产出账(→已转让) → 合同关闭</h4>
           <div class="frm">
             <el-select v-model="expiryForm.contractId" filterable clearable style="width: 340px"
               :loading="contractsLoading" placeholder="选合同（到期转让挂合同）" @change="loadContractAssets">
               <el-option v-for="c in contracts" :key="c.id"
                 :label="`${c.no} · ${c.customerName || ''} · ${c.status}`" :value="c.id" />
             </el-select>
-            <el-input v-model="expiryForm.approvalReason" placeholder="低价转让理由(触发名义价守卫时必填)" style="width: 320px" />
-            <el-input v-model="expiryForm.remark" placeholder="备注" style="width: 200px" />
+            <el-input v-model="expiryForm.invoiceNo" placeholder="二手设备销售专票号(可选，后续可补录)" style="width: 240px" />
+            <el-date-picker v-model="expiryForm.invoiceDate" type="date" value-format="YYYY-MM-DD" placeholder="开票日期" style="width: 150px" />
+            <el-checkbox v-model="expiryForm.confirmationSigned">《二手设备所有权转移确认书》已签署</el-checkbox>
+            <el-input v-model="expiryForm.approvalReason" placeholder="低价转让理由(触发名义价守卫时必填)" style="width: 280px" />
+            <el-input v-model="expiryForm.remark" placeholder="备注" style="width: 180px" />
             <el-button type="primary" @click="submitExpiry">提交到期转让</el-button>
           </div>
           <template v-if="expiryForm.contractId">
@@ -289,6 +364,17 @@ onMounted(() => {
           </h3>
           <div v-if="detail.order.approvalReason" class="kv"><span>审批理由</span><b>{{ detail.order.approvalReason }}</b></div>
           <div v-if="detail.order.approvedByName" class="kv"><span>审批人</span><b>{{ detail.order.approvedByName }} · {{ detail.order.approvedAt }}</b></div>
+          <div class="kv">
+            <span>二手专票</span>
+            <b>{{ detail.order.invoiceNo || '未登记' }}</b>
+            <span v-if="detail.order.invoiceDate" class="muted">（{{ detail.order.invoiceType || '二手设备销售专票' }} · {{ detail.order.invoiceDate }}）</span>
+            <el-tag :type="detail.order.confirmationSigned ? 'success' : 'info'" size="small" style="margin-left:8px">
+              {{ detail.order.confirmationSigned ? '《二手设备所有权转移确认书》已签署' : '《二手设备所有权转移确认书》未签署' }}
+            </el-tag>
+            <el-button v-if="detail.order.type === '转让' || detail.order.type === '二手'" link type="primary" size="small" @click="openInvoiceDialog(detail.order)">
+              更新专票/确认书
+            </el-button>
+          </div>
           <el-table :data="detail.lines" border size="small" style="margin-top:10px">
             <el-table-column label="设备（租赁台账）" min-width="190">
               <template #default="{ row }">
@@ -312,6 +398,33 @@ onMounted(() => {
         </template>
       </el-tab-pane>
     </el-tabs>
+
+    <el-dialog v-model="invoiceDialog.visible" :title="`登记二手设备销售专票 · ${invoiceDialog.no}`" width="480px">
+      <el-form label-width="115px" size="small">
+        <el-form-item label="发票类型">
+          <el-select v-model="invoiceDialog.invoiceType" style="width:100%">
+            <el-option label="二手设备销售专票" value="二手设备销售专票" />
+            <el-option label="增值税普通发票" value="增值税普通发票" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="发票号码">
+          <el-input v-model="invoiceDialog.invoiceNo" placeholder="如 26442000000123456789" />
+        </el-form-item>
+        <el-form-item label="开票日期">
+          <el-date-picker v-model="invoiceDialog.invoiceDate" type="date" value-format="YYYY-MM-DD" style="width:100%" />
+        </el-form-item>
+        <el-form-item label="所有权转移确认书">
+          <el-switch v-model="invoiceDialog.confirmationSigned" active-text="已双方签署" inactive-text="未签署" />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="invoiceDialog.remark" placeholder="如：届满后第5工作日收齐5%买断款并开票" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="invoiceDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="invoiceDialog.saving" @click="submitInvoice">保存登记</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 

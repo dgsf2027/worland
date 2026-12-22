@@ -161,14 +161,17 @@ public class AutomationEventService {
         }
 
         long start = System.currentTimeMillis();
+        boolean isSorter = (c.getNo() != null && (c.getNo().contains("播种墙") || c.getNo().toUpperCase().contains("BZ")))
+                || (c.getRemark() != null && c.getRemark().contains("播种墙"));
         AssetSaveRequest req = new AssetSaveRequest();
-        req.setCategory("货架");
-        req.setAssetMode("工程套装");
-        req.setModel((cust != null ? cust.getName() + " · " : "") + c.getNo() + " 工程套装");
+        req.setCategory(isSorter ? "播种墙" : "货架");
+        req.setAssetMode(isSorter ? "单机设备" : "工程套装");
+        req.setModel((cust != null ? cust.getName() + " · " : "") + c.getNo() + (isSorter ? " 智能播种墙" : " 工程套装"));
         req.setPurchasePrice(principal);
-        req.setMarketPrice(principal);
+        req.setMarketPrice(c.getFinalDealPrice() != null && c.getFinalDealPrice().signum() > 0 ? c.getFinalDealPrice() : principal);
         req.setDealPriceOverride(c.getFinalDealPrice());
-        int warrantyYears = pc != null && pc.getWarrantyYears() != null ? pc.getWarrantyYears() : 5;
+        int defaultWarranty = isSorter ? 1 : 5;
+        int warrantyYears = pc != null && pc.getWarrantyYears() != null ? pc.getWarrantyYears() : defaultWarranty;
         req.setWarrantyYears(warrantyYears);
         if (c.getStartDate() != null) {
             req.setWarrantyStartDate(c.getStartDate());

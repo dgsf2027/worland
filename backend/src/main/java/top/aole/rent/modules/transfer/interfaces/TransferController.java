@@ -6,6 +6,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -75,5 +76,13 @@ public class TransferController {
             req.setAction("再投放");
         }
         return R.ok(transferService.dispose(req));
+    }
+
+    @ApiOperation("登记/更新买断交割二手设备销售专票与《二手设备所有权转移确认书》状态（V136）")
+    @RequireRole(value = {"财务", "老板"}, action = "登记买断二手专票", targetType = "transfer_order")
+    @PutMapping("/{id}/invoice")
+    public R<TransferDtos.TransferItem> updateInvoice(@PathVariable Long id,
+                                                      @RequestBody TransferDtos.DeliveryInvoiceRequest req) {
+        return R.ok(transferService.updateDeliveryInvoice(id, req));
     }
 }

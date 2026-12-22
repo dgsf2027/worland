@@ -125,10 +125,10 @@ function resetSign() {
   Object.keys(signForm).forEach((k) => delete signForm[k])
   signScheduleItems.value = []
   Object.assign(signForm, {
-    no: '', customerId: filters.customerId, nature: '设备融资租赁',
+    no: '', customerId: filters.customerId, nature: '有形动产经营租赁',
     termMonths: undefined, monthRent: undefined, deposit: 0,
-    endTransferPrice: 1, targetIrrPct: undefined, leaseAnnualRate: undefined,
-    interestMode: 'b', finalDealPrice: undefined,
+    endTransferPrice: undefined, targetIrrPct: undefined, leaseAnnualRate: undefined,
+    interestMode: 'd', finalDealPrice: undefined,
     signDate: '', startDate: '', firstPayDate: '', payDayOfMonth: 15,
     invoiceTaxPct: 3, invoiceDeadlineDays: 10, overdueDailyPct: 0.05,
     remark: '',
@@ -138,13 +138,13 @@ function resetSign() {
 async function openSign(quoteDraft?: any) {
   resetSign()
   if (quoteDraft) {
-    signForm.nature = quoteDraft.nature || '设备融资租赁'
+    signForm.nature = quoteDraft.nature || '有形动产经营租赁'
     signForm.termMonths = quoteDraft.termMonths
     signForm.monthRent = quoteDraft.monthRent
     signForm.deposit = quoteDraft.deposit ?? 0
-    signForm.endTransferPrice = quoteDraft.endTransferPrice ?? 1
+    signForm.endTransferPrice = quoteDraft.endTransferPrice ?? undefined
     signForm.leaseAnnualRate = quoteDraft.leaseAnnualRate
-    signForm.interestMode = quoteDraft.interestMode || 'b'
+    signForm.interestMode = quoteDraft.interestMode || 'd'
     signForm.finalDealPrice = quoteDraft.finalDealPrice ?? quoteDraft.equipmentTotal
     if (quoteDraft.targetIrr != null) signForm.targetIrrPct = Math.round(quoteDraft.targetIrr * 10000) / 100
     signForm.startDate = quoteDraft.startDate || ''
@@ -996,14 +996,15 @@ onMounted(() => {
           <el-col :span="12">
             <el-form-item label="合同性质">
               <el-select v-model="signForm.nature" style="width:100%">
+                <el-option label="有形动产经营租赁" value="有形动产经营租赁" />
                 <el-option label="设备融资租赁" value="设备融资租赁" />
                 <el-option label="分期收款销售" value="分期收款销售" />
               </el-select>
             </el-form-item>
           </el-col>
-          <el-col :span="12"><el-form-item label="租期(月)"><el-input-number v-model="signForm.termMonths" :min="1" placeholder="如 60" controls-position="right" style="width:100%" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="租期(月)"><el-input-number v-model="signForm.termMonths" :min="1" placeholder="如 36 或 60" controls-position="right" style="width:100%" /></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="月租合计(元)"><el-input-number v-model="signForm.monthRent" :min="0" :precision="2" :step="500" placeholder="缺省=Σ单台分摊" controls-position="right" style="width:100%" /></el-form-item></el-col>
-          <el-col :span="12"><el-form-item label="期末留购/转让价"><el-input-number v-model="signForm.endTransferPrice" :min="0" :precision="2" :step="100" placeholder="如 1.00" controls-position="right" style="width:100%" /></el-form-item></el-col>
+          <el-col :span="12"><el-form-item label="期末优先购买价"><el-input-number v-model="signForm.endTransferPrice" :min="0" :precision="2" :step="100" placeholder="默认按评估原值 5%" controls-position="right" style="width:100%" /></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="押金(元)"><el-input-number v-model="signForm.deposit" :min="0" :precision="2" :step="1000" placeholder="0 表示免押金" controls-position="right" style="width:100%" /></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="名义年化利率(%)"><el-input-number v-model="signForm.leaseAnnualRate" :min="0" :max="100" :precision="2" placeholder="如 20" controls-position="right" style="width:100%" /></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="签约日"><el-date-picker v-model="signForm.signDate" type="date" value-format="YYYY-MM-DD" placeholder="缺省今天" style="width:100%" /></el-form-item></el-col>
@@ -1060,6 +1061,7 @@ onMounted(() => {
           <el-col :span="12">
             <el-form-item label="性质">
               <el-select v-model="editForm.nature" style="width:100%">
+                <el-option label="有形动产经营租赁" value="有形动产经营租赁" />
                 <el-option label="分期收款销售" value="分期收款销售" />
                 <el-option label="设备融资租赁" value="设备融资租赁" />
               </el-select>

@@ -79,4 +79,39 @@ describe('提取的设备租赁面板计算逻辑', () => {
     expect(r.rows[59].dueDate).toBe('2031-10-15')
     expect(r.rows[59].closingBalance).toBe(0)
   })
+  it('正式履约合同（模式D）：云山快仓播种墙 258,597.33 / 实采 222,662.47 / 20% / 36期 / 5%优先购买权', () => {
+    const r = calculateLease({
+      contractPrice: 258597.33, purchasePrice: 222662.47, depositPercent: 0,
+      residualPercent: 5, residualMode: 'percent',
+      annualRatePercent: 20, years: 3, frequency: 12, mode: 'd', refundDeposit: true,
+      startDate: '2026-10-01', firstPayDate: '2026-11-15', payDayOfMonth: 15,
+    })
+    expect(r.periods).toBe(36)
+    expect(r.residual).toBe(12929.87)
+    expect(r.rent).toBe(9251.23)
+    expect(r.totalRent).toBe(333044.28)
+    expect(r.totalCustomerOutlay).toBe(345974.15)
+    expect(r.profit).toBeCloseTo(345974.15 - 222662.47, 2)
+    expect(r.rows[0].dueDate).toBe('2026-11-15')
+    expect(r.rows[35].dueDate).toBe('2029-10-15')
+    expect(r.rows[35].closingBalance).toBe(0)
+    expect(r.effectiveAnnualIrr!).toBeGreaterThan(r.customerAnnualIrr!)
+  })
+  it('正式履约合同（模式D）：云山快仓茶塘重型货架 280,000 / 20% / 60期 / 5%优先购买权', () => {
+    const r = calculateLease({
+      contractPrice: 280000, purchasePrice: 280000, depositPercent: 0,
+      residualPercent: 5, residualMode: 'percent',
+      annualRatePercent: 20, years: 5, frequency: 12, mode: 'd', refundDeposit: true,
+      startDate: '2026-10-01', firstPayDate: '2026-11-15', payDayOfMonth: 15,
+    })
+    expect(r.periods).toBe(60)
+    expect(r.residual).toBe(14000)
+    expect(r.rent).toBe(7184.95)
+    expect(r.totalRent).toBe(431097)
+    expect(r.totalCustomerOutlay).toBe(445097)
+    expect(r.profit).toBe(165097)
+    expect(r.rows[0].dueDate).toBe('2026-11-15')
+    expect(r.rows[59].dueDate).toBe('2031-10-15')
+    expect(r.rows[59].closingBalance).toBe(0)
+  })
 })

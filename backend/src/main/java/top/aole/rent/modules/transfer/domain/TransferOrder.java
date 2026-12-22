@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
@@ -53,6 +54,18 @@ public class TransferOrder {
     private LocalDateTime bizTime;
 
     private String remark;
+
+    /** 二手设备销售专票号码（V136 正式合同3.2条） */
+    private String invoiceNo;
+
+    /** 二手设备销售专票开票日期 */
+    private LocalDate invoiceDate;
+
+    /** 买断开票类型（默认：二手设备销售专票） */
+    private String invoiceType;
+
+    /** 是否已签署《二手设备所有权转移确认书》(0否/1是) */
+    private Integer confirmationSigned;
 
     private LocalDateTime createTime;
 
