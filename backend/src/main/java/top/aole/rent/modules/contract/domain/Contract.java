@@ -78,6 +78,9 @@ public class Contract {
     /** 状态:草稿/生效/到期转让/关闭/已作废 */
     private String status;
 
+    /** 已投产待签章(1=暂缓逾期违约告警与罚息,0=正常履约 · V139) */
+    private Integer pendingSign;
+
     private LocalDate signDate;
 
     /** 起租日(=租金计划首期起算) */

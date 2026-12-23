@@ -82,6 +82,13 @@ public class OverdueService {
             if (!b.getDueDate().plusDays(grace).isBefore(today)) {
                 continue;   // 未过宽限
             }
+            // V139: 已投产待签章合同暂缓逾期标红与自动开案
+            if (b.getContractId() != null) {
+                Contract ct = contractMapper.selectById(b.getContractId());
+                if (ct != null && Integer.valueOf(1).equals(ct.getPendingSign())) {
+                    continue;
+                }
+            }
             // 已有案 → 跳过(幂等)
             OverdueCase exist = overdueCaseMapper.selectOne(new LambdaQueryWrapper<OverdueCase>()
                     .eq(OverdueCase::getRentBillId, b.getId()).last("limit 1"));

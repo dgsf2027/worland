@@ -638,7 +638,7 @@ public class AutomationEngineService {
             BigDecimal unpaid = nz(b.getAmount()).subtract(nz(b.getReceivedAmount())).max(ZERO);
             if (unpaid.signum() <= 0) continue;
             Contract c = b.getContractId() == null ? null : contractMapper.selectById(b.getContractId());
-            if (c != null && "已作废".equals(c.getStatus())) continue;
+            if (c != null && ("已作废".equals(c.getStatus()) || Integer.valueOf(1).equals(c.getPendingSign()))) continue;
             Customer cust = c != null && c.getCustomerId() != null ? customerMapper.selectById(c.getCustomerId()) : null;
 
             long overdueDays = ChronoUnit.DAYS.between(b.getDueDate(), today);

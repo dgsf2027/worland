@@ -58,11 +58,11 @@ public class RentBillController {
         return R.ok(rentBillService.match(id, req));
     }
 
-    @ApiOperation("批量核销:按各单应收全额核销;一张收款回单挂全部勾选单")
+    @ApiOperation("批量核销:按各单应收全额核销;回单图片或银行流水号二选一")
     @RequireRole(value = {"财务", "老板"}, action = "收租批量核销", targetType = "rent_bill")
     @PostMapping("/bills/batch-match")
     public R<List<BillDtos.BillItem>> batchMatch(@RequestBody BillDtos.BatchMatchRequest req) {
-        return R.ok(rentBillService.batchMatch(req.getIds(), req.getProofFileIds()));
+        return R.ok(rentBillService.batchMatch(req.getIds(), req.getProofFileIds(), req.getBankSerial()));
     }
 
     @ApiOperation("红冲(敏感·财务+老板·P0-F 原子+幂等+锁账守卫·返回影响清单)")

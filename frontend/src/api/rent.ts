@@ -100,8 +100,8 @@ export function fetchBillDetail(id: number): Promise<BillDetail> {
 export function matchBill(id: number, body: Record<string, any> = {}): Promise<BillItem> {
   return request.post(`/rent/bills/${id}/match`, body)
 }
-export function batchMatch(ids: number[], proofFileIds: number[]): Promise<BillItem[]> {
-  return request.post('/rent/bills/batch-match', { ids, proofFileIds })
+export function batchMatch(ids: number[], proofFileIds: number[], bankSerial?: string): Promise<BillItem[]> {
+  return request.post('/rent/bills/batch-match', { ids, proofFileIds, bankSerial: bankSerial || undefined })
 }
 export function reverseBill(id: number, body: Record<string, any>): Promise<ReverseImpact> {
   return request.post(`/rent/bills/${id}/reverse`, body)

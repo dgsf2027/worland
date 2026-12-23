@@ -56,17 +56,24 @@ public class BillDtos {
 
     // ---------- 请求体 ----------
 
-    /** 到账核销:receivedAmount 缺省=应收全额;不一致人工处理。 */
+    /** 到账核销:receivedAmount 缺省=应收全额;回单图片或银行流水号二选一;可选同窗顺手登记 3% 销项专票(V139)。 */
     @Data
     public static class MatchRequest {
         private BigDecimal receivedAmount;
+        private String bankSerial;         // 银行流水号(与 proofFileIds 二选一 · V139)
         private String remark;
-        private List<Long> proofFileIds;   // 收款回单(必填)
+        private List<Long> proofFileIds;   // 收款回单图片(与 bankSerial 二选一 · V139)
+        /** 可选：核销同时顺手登记 3% 销项专票，一窗闭环 */
+        private String invoiceNo;
+        private LocalDate invoiceDate;
+        private BigDecimal invoiceAmount;
+        private BigDecimal invoiceTaxRate;
     }
 
     @Data
     public static class BatchMatchRequest {
         private List<Long> ids;
+        private String bankSerial;         // 银行流水号(与 proofFileIds 二选一 · V139)
         private List<Long> proofFileIds;   // 一张回单挂全部勾选单
     }
 

@@ -13,6 +13,8 @@ public final class PcDtos {
 
     @Data
     public static class TermInput {
+        /** 可选：编辑已有节点时传入 ID，保护已核销金额 */
+        private Long id;
         private String stageName;
         /** 比例(0~1,可空;空则必须给 amount) */
         private BigDecimal ratio;
@@ -60,6 +62,11 @@ public final class PcDtos {
     @Data
     public static class BindRentContractRequest {
         private Long rentContractId;
+    }
+
+    @Data
+    public static class UpdateTermsRequest {
+        private List<TermInput> terms;
     }
 
     @Data
@@ -146,8 +153,10 @@ public final class PcDtos {
         private BigDecimal invoiced;
         private BigDecimal unpaid;
         private BigDecimal uninvoiced;
-        /** 已付但未收票 */
+        /** 已付但未收票（催供应商开进项票） */
         private BigDecimal paidNotInvoiced;
+        /** 已收票但未付款（待安排对公付款） */
+        private BigDecimal invoicedNotPaid;
     }
 
     @Data
@@ -178,6 +187,7 @@ public final class PcDtos {
         private BigDecimal weighTons;
         private Integer palletSlots;
         private LocalDate acceptanceDate;
+        private Long assetVoucherId;
         private LocalDate auditPassDate;
         private String status;
         private String remark;

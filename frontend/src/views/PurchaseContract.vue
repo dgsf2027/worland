@@ -7,8 +7,8 @@ import { fetchPurchases, type PurchaseListItem } from '@/api/purchase'
 import { fetchContracts, type ContractListItem } from '@/api/contract'
 import {
   addPcInvoice, bindPcRentContract, createPurchaseContract, deletePurchaseContract, fetchPurchaseContract, fetchPurchaseContracts,
-  fetchRecognizeStatus, linkPcPurchases, payPurchaseContractBatch, recordPcAcceptance, unlinkPcPurchase,
-  voidPcInvoice, voidPcPayment,
+  fetchRecognizeStatus, linkPcPurchases, payPurchaseContract, payPurchaseContractBatch, recordPcAcceptance, unlinkPcPurchase,
+  updatePcTerms, voidPcInvoice, voidPcPayment,
   type PcContract, type PcDetail, type RecognizedContract, type RecognizedInvoice,
 } from '@/api/purchaseContract'
 import ProofUploader from '@/components/payproof/ProofUploader.vue'
@@ -368,21 +368,124 @@ async function submitPcAcc() {
   } finally { pcAccSaving.value = false }
 }
 
-// ---- 登记付款 ----
+// ---- 在线编辑/拆分付款节点（V139） ----
+interface EditTermRow extends TermRow { id?: number; paid?: number }
+const editTermsDlg = ref(false)
+const editTermsSaving = ref(false)
+const editTerms = ref<EditTermRow[]>([])
+const editTermsTotal = computed(() => detail.value?.contract.totalAmount ?? 0)
+const editTermsSum = computed(() => round2(editTerms.value.reduce((s, t) => s + (t.amount || 0), 0)))
+const editTermsOk = computed(() => editTerms.value.length > 0 && Math.abs(editTermsSum.value - editTermsTotal.value) <= 0.01)
+function openEditTerms() {
+  if (!detail.value) return
+  editTerms.value = detail.value.terms.map((t) => ({
+    id: t.id,
+    paid: t.paid,
+    stageName: t.stageName,
+    ratioPct: t.ratio != null ? Math.round(t.ratio * 10000) / 100 : undefined,
+    amount: t.amount,
+    manual: true,
+    conditionText: t.conditionText || '',
+    triggerPoint: t.triggerPoint || '审核通过',
+    dueRule: t.dueRule || 'after_days',
+    dueDays: t.dueDays ?? 0,
+    dueDayOfMonth: t.dueDayOfMonth,
+  }))
+  editTermsDlg.value = true
+}
+function onEditTermRatio(t: EditTermRow) {
+  if (t.ratioPct != null && editTermsTotal.value > 0) {
+    t.amount = round2(editTermsTotal.value * t.ratioPct / 100)
+  }
+}
+function onEditTermAmount(t: EditTermRow) {
+  if (t.amount != null && editTermsTotal.value > 0) {
+    t.ratioPct = Math.round((t.amount / editTermsTotal.value) * 10000) / 100
+  }
+}
+function applyEditMonthlyPreset() {
+  if (editTerms.value.some((t) => (t.paid || 0) > 0)) {
+    ElMessage.warning('当前合同已有已付款节点，请直接调整未付节点')
+    return
+  }
+  const total = editTermsTotal.value
+  const a1 = round2(total * 0.4)
+  const a2 = round2(total * 0.3)
+  const a3 = round2(total - a1 - a2)
+  editTerms.value = [
+    { stageName: '首笔验收款', ratioPct: 40, amount: a1, manual: false, triggerPoint: '审核通过', dueRule: 'month_end_days', dueDays: 30, conditionText: '验收且资料审核通过后当月月结30天付40%' },
+    { stageName: '次月进度款', ratioPct: 30, amount: a2, manual: false, triggerPoint: '审核通过', dueRule: 'next_month_day', dueDays: 30, conditionText: '次月月结30天付30%' },
+    { stageName: '次次月尾款', ratioPct: 30, amount: a3, manual: false, triggerPoint: '审核通过', dueRule: 'next_2_month_day', dueDays: 30, conditionText: '次次月月结30天付尾款30%' },
+  ]
+}
+async function submitEditTerms() {
+  if (!detail.value || !editTermsOk.value) return
+  editTermsSaving.value = true
+  try {
+    await updatePcTerms(detail.value.contract.id, editTerms.value.map((t) => ({
+      id: t.id,
+      stageName: t.stageName,
+      ratio: t.ratioPct != null ? Math.round(t.ratioPct * 100) / 10000 : undefined,
+      amount: t.amount,
+      triggerPoint: t.triggerPoint,
+      dueRule: t.dueRule,
+      dueDays: t.dueDays ?? 0,
+      dueDayOfMonth: t.dueDayOfMonth,
+      conditionText: t.conditionText || undefined,
+    })))
+    ElMessage.success('采购付款节点已更新')
+    editTermsDlg.value = false
+    await reloadDetail()
+  } finally { editTermsSaving.value = false }
+}
+
+// ---- 登记付款（支持按回单逐笔登记 或 按银行流水号快捷登记二选一 · V139） ----
 const payDlg = ref(false)
+const payMode = ref<'receipt' | 'serial'>('receipt')
 const paying = ref(false)
 const payRows = ref<ReceiptPaymentDraft[]>([])
 const payReading = ref(false)
 const payError = computed(() => receiptPaymentError(payRows.value))
 const payTotal = computed(() => payRows.value.reduce((sum, row) => sum + Math.round((row.amount || 0) * 100), 0) / 100)
+const serialPayForm = reactive({
+  amount: undefined as number | undefined,
+  paidDate: new Date().toISOString().slice(0, 10),
+  bankSerial: '',
+  remark: '',
+})
 function openPay() {
+  payMode.value = 'receipt'
   payRows.value = []
   payReading.value = false
+  Object.assign(serialPayForm, {
+    amount: detail.value?.contract.summary.unpaid || undefined,
+    paidDate: new Date().toISOString().slice(0, 10),
+    bankSerial: '',
+    remark: '',
+  })
   uploaderKey.value++
   payDlg.value = true
 }
 async function submitPay() {
   if (paying.value || payReading.value) return
+  if (payMode.value === 'serial') {
+    if (!serialPayForm.amount || serialPayForm.amount <= 0) { ElMessage.warning('请填写大于 0 的付款金额'); return }
+    if (!serialPayForm.paidDate) { ElMessage.warning('请填写付款日期'); return }
+    if (!serialPayForm.bankSerial.trim()) { ElMessage.warning('快捷登记须填写银行流水号（与回单图二选一）'); return }
+    paying.value = true
+    try {
+      await payPurchaseContract(detail.value!.contract.id, {
+        amount: serialPayForm.amount,
+        paidDate: serialPayForm.paidDate,
+        bankSerial: serialPayForm.bankSerial.trim(),
+        remark: serialPayForm.remark.trim() || undefined,
+      })
+      ElMessage.success('已按银行流水号登记付款并自动生成付款凭证')
+      payDlg.value = false
+      await reloadDetail()
+    } finally { paying.value = false }
+    return
+  }
   if (payError.value) { ElMessage.warning(payError.value); return }
   if (payTotal.value > (detail.value?.contract.summary.unpaid ?? 0)) { ElMessage.warning('本次付款合计超过合同未付金额，请核对各张回单'); return }
   const payments = receiptPaymentBody(payRows.value)
@@ -466,16 +569,25 @@ async function undoInvoice(id: number) {
       <el-button type="primary" @click="openCreate">＋ 新建采购合同</el-button>
     </div>
     <el-alert type="info" :closable="false" show-icon class="tip"
-      title="合同、付款、发票三者对账：付款与收票都不能超过合同含税总价；一笔银行付款可同时核销多个付款节点；付款必须带回单并自动生成付款凭证。" />
+      title="唯一采购与应付主线：签合同 → 现场验收（自动记固定资产/应付凭证）→ 付款（银行流水号/回单图二选一）→ 进项票款核销。" />
     <el-table :data="list" v-loading="loading" stripe border size="small" @row-click="(r: PcContract) => openDetail(r.id)">
       <el-table-column prop="contractNo" label="合同号" min-width="170" />
       <el-table-column prop="supplierName" label="供应商" min-width="150" />
-      <el-table-column label="含税总价" align="right" width="130"><template #default="{ row }">{{ money(row.totalAmount) }}</template></el-table-column>
-      <el-table-column label="已付" align="right" width="130"><template #default="{ row }">{{ money(row.summary.paid) }}</template></el-table-column>
-      <el-table-column label="已收票" align="right" width="130"><template #default="{ row }">{{ money(row.summary.invoiced) }}</template></el-table-column>
-      <el-table-column label="未付" align="right" width="130"><template #default="{ row }">{{ money(row.summary.unpaid) }}</template></el-table-column>
-      <el-table-column label="已付未收票" align="right" width="130">
-        <template #default="{ row }"><span :class="{ warn: row.summary.paidNotInvoiced > 0 }">{{ money(row.summary.paidNotInvoiced) }}</span></template>
+      <el-table-column label="含税总价" align="right" width="125"><template #default="{ row }">{{ money(row.totalAmount) }}</template></el-table-column>
+      <el-table-column label="已付" align="right" width="120"><template #default="{ row }">{{ money(row.summary.paid) }}</template></el-table-column>
+      <el-table-column label="已收票" align="right" width="120"><template #default="{ row }">{{ money(row.summary.invoiced) }}</template></el-table-column>
+      <el-table-column label="未付" align="right" width="120"><template #default="{ row }">{{ money(row.summary.unpaid) }}</template></el-table-column>
+      <el-table-column label="票款核销状态" min-width="155">
+        <template #default="{ row }">
+          <el-tag v-if="row.summary.paidNotInvoiced > 0" type="danger" size="small" effect="plain">
+            缺进项票 {{ money(row.summary.paidNotInvoiced) }}
+          </el-tag>
+          <el-tag v-else-if="(row.summary.invoicedNotPaid || 0) > 0" type="warning" size="small" effect="plain">
+            已收票待付 {{ money(row.summary.invoicedNotPaid) }}
+          </el-tag>
+          <el-tag v-else-if="row.summary.paid > 0 || row.summary.invoiced > 0" type="success" size="small" effect="plain">票款齐平</el-tag>
+          <span v-else class="sum">待付待收票</span>
+        </template>
       </el-table-column>
       <el-table-column label="状态" width="90">
         <template #default="{ row }"><el-tag :type="(statusType[row.status] as any) || 'info'" size="small">{{ row.status }}</el-tag></template>
@@ -496,6 +608,7 @@ async function undoInvoice(id: number) {
           <el-descriptions-item label="已付未收票">{{ money(detail.contract.summary.paidNotInvoiced) }}</el-descriptions-item>
           <el-descriptions-item label="验收 / 审核通过日">
             {{ detail.contract.acceptanceDate || '—' }} / {{ detail.contract.auditPassDate || '—' }}
+            <el-tag v-if="detail.contract.assetVoucherId" type="success" size="small" style="margin-left:6px">资产凭证 #{{ detail.contract.assetVoucherId }}</el-tag>
             <el-button link type="primary" size="small" style="margin-left:4px" @click="openPcAcc">登记</el-button>
           </el-descriptions-item>
           <el-descriptions-item label="质保年限">{{ detail.contract.warrantyYears ? `${detail.contract.warrantyYears} 年` : '—' }}</el-descriptions-item>
@@ -554,16 +667,21 @@ async function undoInvoice(id: number) {
           </el-table-column>
         </el-table>
 
-        <div class="sec"><h4>关联采购单（可选 · 传统入库模式）</h4><el-button size="small" @click="openLink">关联采购单</el-button></div>
-        <el-table :data="detail.purchases" size="small" border empty-text="尚未关联采购入库单">
-          <el-table-column prop="no" label="采购单号" min-width="140" />
-          <el-table-column prop="status" label="状态" width="90" />
-          <el-table-column label="采购金额" align="right" width="130"><template #default="{ row }">{{ money(row.totalAmount) }}</template></el-table-column>
-          <el-table-column label="待付应付" align="right" width="130"><template #default="{ row }">{{ money(row.pendingPayable) }}</template></el-table-column>
-          <el-table-column label="操作" width="90"><template #default="{ row }"><el-button link type="danger" size="small" @click="undoLink(row.id)">解除</el-button></template></el-table-column>
-        </el-table>
+        <template v-if="detail.purchases.length">
+          <div class="sec"><h4>关联历史采购入库单</h4><el-button size="small" @click="openLink">管理关联</el-button></div>
+          <el-table :data="detail.purchases" size="small" border>
+            <el-table-column prop="no" label="采购单号" min-width="140" />
+            <el-table-column prop="status" label="状态" width="90" />
+            <el-table-column label="采购金额" align="right" width="130"><template #default="{ row }">{{ money(row.totalAmount) }}</template></el-table-column>
+            <el-table-column label="待付应付" align="right" width="130"><template #default="{ row }">{{ money(row.pendingPayable) }}</template></el-table-column>
+            <el-table-column label="操作" width="90"><template #default="{ row }"><el-button link type="danger" size="small" @click="undoLink(row.id)">解除</el-button></template></el-table-column>
+          </el-table>
+        </template>
 
-        <h4>付款节点</h4>
+        <div class="sec">
+          <h4>付款节点</h4>
+          <el-button v-if="detail.contract.status !== '作废'" size="small" @click="openEditTerms">✏️ 编辑 / 拆分付款节点</el-button>
+        </div>
         <el-table :data="detail.terms" size="small" border>
           <el-table-column prop="stageName" label="节点" width="110" />
           <el-table-column label="应付" align="right" width="115"><template #default="{ row }">{{ money(row.amount) }}</template></el-table-column>
@@ -728,15 +846,79 @@ async function undoInvoice(id: number) {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="payDlg" title="登记付款 · 按回单逐笔登记" width="760px" destroy-on-close :close-on-click-modal="false" :show-close="!payReading && !paying" :close-on-press-escape="!payReading && !paying">
-      <el-alert v-if="recognizeOk === false" type="info" :closable="false" show-icon class="tip"
-        title="当前使用本机识别：原版电子回单 PDF 最准；截图/照片的金额可能读不全，请对照回单核对。" />
-      <ReceiptPaymentEditor :key="uploaderKey" v-model="payRows" v-model:busy="payReading" :disabled="paying" :supplier-name="detail?.contract.supplierName" />
-      <div class="sum">共 {{ payRows.length }} 笔付款，合计 {{ money(payTotal) }}；合同未付 {{ money(detail?.contract.summary.unpaid) }}</div>
-      <el-alert type="info" :closable="false" show-icon title="每张回单单独生成付款记录和凭证，各自按节点顺序核销。请逐笔核对金额与日期后提交。" />
+    <el-dialog v-model="editTermsDlg" title="编辑 / 拆分采购付款节点" width="760px">
+      <div class="terms">
+        <div class="term-row">
+          <el-button size="small" type="primary" plain @click="applyEditMonthlyPreset">套用：40%月结30天 + 次月30% + 次次月30%</el-button>
+          <span class="sum">合同含税总价：<b>{{ money(editTermsTotal) }}</b>（已核销节点不可删除或调低于已付金额）</span>
+        </div>
+        <div v-for="(t, i) in editTerms" :key="i" class="term-row">
+          <el-input v-model="t.stageName" placeholder="节点名" style="width: 110px" />
+          <el-input-number v-model="t.ratioPct" :min="0" :max="100" :precision="2" :controls="false" placeholder="比例%" style="width: 78px" @change="onEditTermRatio(t)" />
+          <el-input-number v-model="t.amount" :min="t.paid || 0.01" :precision="2" :controls="false" placeholder="金额" style="width: 120px" @change="onEditTermAmount(t)" />
+          <el-select v-model="t.triggerPoint" size="small" style="width: 95px">
+            <el-option label="下单" value="下单" />
+            <el-option label="验收合格" value="验收合格" />
+            <el-option label="审核通过" value="审核通过" />
+          </el-select>
+          <el-select v-model="t.dueRule" size="small" style="width: 112px">
+            <el-option label="触发日+N天" value="after_days" />
+            <el-option label="月底+N天" value="month_end_days" />
+            <el-option label="次月固定日" value="next_month_day" />
+            <el-option label="次次月固定日" value="next_2_month_day" />
+          </el-select>
+          <el-input-number v-if="t.dueRule === 'next_month_day' || t.dueRule === 'next_2_month_day'"
+            v-model="t.dueDayOfMonth" size="small" :min="1" :max="31" :precision="0" :controls="false" placeholder="月末" style="width: 58px" />
+          <el-input-number v-else v-model="t.dueDays" size="small" :min="0" :precision="0" :controls="false" placeholder="天数" style="width: 58px" />
+          <el-button link type="danger" :disabled="editTerms.length === 1 || (t.paid || 0) > 0" @click="editTerms.splice(i, 1)">删</el-button>
+        </div>
+        <div class="term-row">
+          <el-button size="small" @click="editTerms.push(newTerm())">＋ 加节点</el-button>
+          <span class="sum" :class="{ bad: !editTermsOk }">当前节点合计 {{ money(editTermsSum) }}{{ editTermsOk ? '（已对平）' : '（须等于合同含税总价）' }}</span>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="editTermsDlg = false">取消</el-button>
+        <el-button type="primary" :loading="editTermsSaving" :disabled="!editTermsOk" @click="submitEditTerms">保存节点</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="payDlg" title="登记付款 · 回单图片 / 银行流水号二选一" width="760px" destroy-on-close :close-on-click-modal="false" :show-close="!payReading && !paying" :close-on-press-escape="!payReading && !paying">
+      <div style="margin-bottom: 12px">
+        <el-radio-group v-model="payMode" size="small">
+          <el-radio-button value="receipt">📎 上传回单图片逐笔登记</el-radio-button>
+          <el-radio-button value="serial">⚡ 按银行流水号快捷登记（免传回单图）</el-radio-button>
+        </el-radio-group>
+      </div>
+      <template v-if="payMode === 'receipt'">
+        <el-alert v-if="recognizeOk === false" type="info" :closable="false" show-icon class="tip"
+          title="当前使用本机识别：原版电子回单 PDF 最准；截图/照片的金额可能读不全，请对照回单核对。" />
+        <ReceiptPaymentEditor :key="uploaderKey" v-model="payRows" v-model:busy="payReading" :disabled="paying" :supplier-name="detail?.contract.supplierName" />
+        <div class="sum">共 {{ payRows.length }} 笔付款，合计 {{ money(payTotal) }}；合同未付 {{ money(detail?.contract.summary.unpaid) }}</div>
+        <el-alert type="info" :closable="false" show-icon title="每张回单单独生成付款记录和凭证，各自按节点顺序核销。请逐笔核对金额与日期后提交。" />
+      </template>
+      <template v-else>
+        <el-form :model="serialPayForm" label-width="110px" size="small">
+          <el-form-item label="合同剩余未付"><b>{{ money(detail?.contract.summary.unpaid) }}</b></el-form-item>
+          <el-form-item label="本次付款金额" required>
+            <el-input-number v-model="serialPayForm.amount" :min="0.01" :max="detail?.contract.summary.unpaid || 99999999" :precision="2" controls-position="right" style="width: 220px" />
+          </el-form-item>
+          <el-form-item label="付款日期" required>
+            <el-date-picker v-model="serialPayForm.paidDate" type="date" value-format="YYYY-MM-DD" style="width: 220px" />
+          </el-form-item>
+          <el-form-item label="银行流水号" required>
+            <el-input v-model="serialPayForm.bankSerial" placeholder="输入工行网银转账流水号即可免传回单图片" />
+          </el-form-item>
+          <el-form-item label="备注">
+            <el-input v-model="serialPayForm.remark" placeholder="如：金铁牛一期40%货款" />
+          </el-form-item>
+        </el-form>
+      </template>
       <template #footer>
         <el-button :disabled="payReading || paying" @click="payDlg = false">取消</el-button>
-        <el-button type="primary" :loading="paying" :disabled="payReading || !!payError" @click="submitPay">确认登记 {{ payRows.length }} 笔</el-button>
+        <el-button type="primary" :loading="paying" :disabled="payMode === 'receipt' && (payReading || !!payError)" @click="submitPay">
+          {{ payMode === 'serial' ? '确认按流水号登记' : `确认登记 ${payRows.length} 笔` }}
+        </el-button>
       </template>
     </el-dialog>
 

@@ -9,6 +9,8 @@ export interface PcSummary {
   uninvoiced: number
   /** 已付但未收票 */
   paidNotInvoiced: number
+  /** 已收票但未付款（待安排付款） */
+  invoicedNotPaid?: number
 }
 export interface PcContract {
   id: number
@@ -38,6 +40,7 @@ export interface PcContract {
   palletSlots?: number
   acceptanceDate?: string
   auditPassDate?: string
+  assetVoucherId?: number
   status: string
   remark?: string
   summary: PcSummary
@@ -205,6 +208,9 @@ export function recordPcAcceptance(
     deliveryAddress?: string
     deliveryContact?: string
   },
-): Promise<void> {
+): Promise<PcDetail> {
   return request.post(`/rent/purchase-contracts/${id}/acceptance`, body)
+}
+export function updatePcTerms(id: number, terms: Record<string, any>[]): Promise<PcDetail> {
+  return request.put(`/rent/purchase-contracts/${id}/terms`, { terms })
 }

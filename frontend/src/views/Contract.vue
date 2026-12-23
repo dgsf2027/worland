@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  fetchContracts, fetchContractDetail, deleteContract, signContract, voidContract, renewContract, changeContract,
+  fetchContracts, fetchContractDetail, deleteContract, setContractPendingSign, signContract, voidContract, renewContract, changeContract,
   editContract, fetchContractFiles, uploadContractFile, CONTRACT_ATTACHMENT_EXTS, CONTRACT_ATTACHMENT_MAX_MB,
   saveContractBoq, importContractBoq, exportContractBoq, generateAssetsFromBoq, BOQ_ASSET_CATEGORIES,
   fetchContractPaymentTerms, saveContractPaymentTerms,
@@ -132,6 +132,11 @@ function resetSign() {
     signDate: '', startDate: '', firstPayDate: '', payDayOfMonth: 15,
     invoiceTaxPct: 3, invoiceDeadlineDays: 10, overdueDailyPct: 0.05,
     remark: '',
+    pendingSign: false,
+    assetBindMode: 'auto',
+    autoAssetCategory: '货架',
+    autoAssetModel: '',
+    autoAssetPurchasePrice: undefined,
     assets: [{ assetId: undefined, allocRent: undefined }],
   })
 }
@@ -146,6 +151,7 @@ async function openSign(quoteDraft?: any) {
     signForm.leaseAnnualRate = quoteDraft.leaseAnnualRate
     signForm.interestMode = quoteDraft.interestMode || 'd'
     signForm.finalDealPrice = quoteDraft.finalDealPrice ?? quoteDraft.equipmentTotal
+    signForm.autoAssetPurchasePrice = quoteDraft.purchasePrice ?? undefined
     if (quoteDraft.targetIrr != null) signForm.targetIrrPct = Math.round(quoteDraft.targetIrr * 10000) / 100
     signForm.startDate = quoteDraft.startDate || ''
     signForm.firstPayDate = quoteDraft.firstPayDate || ''
@@ -162,14 +168,33 @@ function assetLabel(a: AssetListItem) {
     + (a.intendedCustomerName ? ` · 意向:${a.intendedCustomerName}` : '')
 }
 async function submitSign() {
-  const assets = signForm.assets.filter((a: any) => a.assetId)
-  if (!signForm.no || !signForm.customerId || !assets.length) {
-    ElMessage.warning('合同编号、客户、至少 1 台设备必填'); return
+  const autoMode = signForm.assetBindMode === 'auto'
+  const assets = autoMode ? [] : signForm.assets.filter((a: any) => a.assetId)
+  if (!signForm.no || !signForm.customerId) {
+    ElMessage.warning('合同编号、客户必填'); return
   }
-  if (new Set(assets.map((a: any) => a.assetId)).size !== assets.length) {
-    ElMessage.warning('同一台设备不能重复挂载'); return
+  if (autoMode) {
+    if (!signForm.monthRent || signForm.monthRent <= 0) {
+      ElMessage.warning('自动建档模式需填写月租合计'); return
+    }
+  } else {
+    if (!assets.length) { ElMessage.warning('请至少选择 1 台已有设备，或切换为「签约自动建档设备」'); return }
+    if (new Set(assets.map((a: any) => a.assetId)).size !== assets.length) {
+      ElMessage.warning('同一台设备不能重复挂载'); return
+    }
   }
-  const body: Record<string, any> = { no: signForm.no, customerId: signForm.customerId, assets }
+  const body: Record<string, any> = {
+    no: signForm.no,
+    customerId: signForm.customerId,
+    pendingSign: Boolean(signForm.pendingSign),
+  }
+  if (autoMode) {
+    body.autoAssetCategory = signForm.autoAssetCategory || '货架'
+    if (signForm.autoAssetModel?.trim()) body.autoAssetModel = signForm.autoAssetModel.trim()
+    if (signForm.autoAssetPurchasePrice != null) body.autoAssetPurchasePrice = signForm.autoAssetPurchasePrice
+  } else {
+    body.assets = assets
+  }
   for (const k of ['nature', 'termMonths', 'monthRent', 'deposit', 'endTransferPrice', 'leaseAnnualRate',
     'interestMode', 'finalDealPrice', 'signDate', 'startDate', 'firstPayDate', 'payDayOfMonth',
     'invoiceDeadlineDays', 'remark']) {
@@ -577,6 +602,20 @@ async function submitEarlyBuyout() {
 
 const filterCustomerName = computed(() =>
   filters.customerId ? (customers.value.find((c) => c.id === filters.customerId)?.name || `客户#${filters.customerId}`) : '')
+async function togglePendingSign() {
+  if (!detail.value) return
+  const nextPending = !detail.value.pendingSign
+  const msg = nextPending
+    ? `将合同「${detail.value.no}」标为「已投产待签章」？期间正常保留应收与折旧，暂停逾期告警与罚息，未收逾期单自动回退为待收。`
+    : `确认合同「${detail.value.no}」已正式盖章签署？将立即恢复正常履约与逾期监控。`
+  try {
+    await ElMessageBox.confirm(msg, nextPending ? '标为已投产待签章' : '确认已正式签章', { type: nextPending ? 'warning' : 'success' })
+  } catch { return }
+  await setContractPendingSign(detail.value.id, nextPending)
+  ElMessage.success(nextPending ? '已标为已投产待签章（已暂缓逾期与罚息）' : '已确认正式签章，恢复正常履约')
+  await openDetail(detail.value.id)
+  await loadList()
+}
 async function doDeleteContract() {
   if (!detail.value) return
   try {
@@ -647,7 +686,10 @@ onMounted(() => {
       <el-table-column label="客户" min-width="140">
         <template #default="{ row }"><a class="lnk" @click.stop="goCustomer(row.customerId)">{{ row.customerName }}</a></template>
       </el-table-column>
-      <el-table-column label="状态" width="100"><template #default="{ row }"><el-tag :type="statusType[row.status] || 'info'" size="small">{{ row.status }}</el-tag></template></el-table-column>
+      <el-table-column label="状态" width="165"><template #default="{ row }">
+        <el-tag :type="statusType[row.status] || 'info'" size="small">{{ row.status }}</el-tag>
+        <el-tag v-if="row.pendingSign" type="warning" size="small" effect="plain" style="margin-left:4px">已投产待签章</el-tag>
+      </template></el-table-column>
       <el-table-column prop="termMonths" label="租期(月)" width="90" />
       <el-table-column label="月租" width="100"><template #default="{ row }">{{ money(row.monthRent) }}</template></el-table-column>
       <el-table-column label="转让价" width="100"><template #default="{ row }">{{ money(row.endTransferPrice) }}</template></el-table-column>
@@ -679,9 +721,15 @@ onMounted(() => {
         <el-alert v-if="detail.sensitiveMasked" type="info" :closable="false" show-icon
           title="投资人视角:单笔P&L/每期构成/集采成本已打码 🔒(勾稽与客户总付仍可见)" style="margin-bottom:12px" />
 
+        <el-alert v-if="detail.pendingSign" type="warning" :closable="false" show-icon
+          title="已投产待签章：设备在租与应收账款正常保留，当前已暂缓逾期违约告警与罚息；正式盖章后请点下方「确认已正式签章」。" style="margin-bottom:12px" />
+
         <!-- 操作 -->
-        <div style="margin-bottom:12px">
+        <div style="margin-bottom:12px;display:flex;gap:6px;flex-wrap:wrap">
           <el-button size="small" type="success" @click="openPanorama(detail.id)">📊 项目真实利润全景</el-button>
+          <el-button v-if="canEdit && detail.status === '生效'" size="small" :type="detail.pendingSign ? 'success' : 'warning'" plain @click="togglePendingSign">
+            {{ detail.pendingSign ? '✅ 确认已正式签章' : '⏸ 标为待签章(免罚息)' }}
+          </el-button>
           <el-button v-if="canCreatePc && detail.status === '生效'" size="small" type="success" plain @click="openQuickPcFromContract(detail)">📑 一键生成采购合同</el-button>
           <el-button size="small" type="primary" :disabled="!canEdit" @click="openEdit">编辑合同</el-button>
           <el-button size="small" :disabled="detail.status !== '生效'" @click="doRenew">续租</el-button>
@@ -1014,7 +1062,44 @@ onMounted(() => {
           <el-col :span="12"><el-form-item label="销项票税率(%)"><el-input-number v-model="signForm.invoiceTaxPct" :min="0" :max="100" :precision="2" controls-position="right" style="width:100%" /></el-form-item></el-col>
           <el-col :span="12"><el-form-item label="收款后开票(工作日)"><el-input-number v-model="signForm.invoiceDeadlineDays" :min="1" :max="60" :precision="0" controls-position="right" style="width:100%" /></el-form-item></el-col>
         </el-row>
-        <el-form-item label="挂载设备" required>
+        <el-form-item label="签章状态">
+          <el-checkbox v-model="signForm.pendingSign">已投产待签章（设备已交付使用但书面合同尚未盖章，暂缓逾期违约告警与罚息）</el-checkbox>
+        </el-form-item>
+        <el-form-item label="资产建档方式">
+          <el-radio-group v-model="signForm.assetBindMode" size="small">
+            <el-radio-button value="auto">⚡ 签约自动建档设备（免前置建资产）</el-radio-button>
+            <el-radio-button value="existing">📎 挂载台账已有设备</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <template v-if="signForm.assetBindMode === 'auto'">
+          <el-row :gutter="12">
+            <el-col :span="8">
+              <el-form-item label="标的品类">
+                <el-select v-model="signForm.autoAssetCategory" style="width:100%">
+                  <el-option label="货架（工程套装·5年质保）" value="货架" />
+                  <el-option label="播种墙（单机设备·1年质保）" value="播种墙" />
+                  <el-option label="阁楼" value="阁楼" />
+                </el-select>
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="评估原值(元)">
+                <el-input-number v-model="signForm.finalDealPrice" :min="0" :precision="2" controls-position="right" placeholder="如 280000" style="width:100%" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="8">
+              <el-form-item label="实采成本(可选)">
+                <el-input-number v-model="signForm.autoAssetPurchasePrice" :min="0" :precision="2" controls-position="right" placeholder="留空=评估原值" style="width:100%" />
+              </el-form-item>
+            </el-col>
+            <el-col :span="24">
+              <el-form-item label="标的型号/规格">
+                <el-input v-model="signForm.autoAssetModel" placeholder="如 112格口4层7列立体智能播种墙（留空自动生成）" />
+              </el-form-item>
+            </el-col>
+          </el-row>
+        </template>
+        <el-form-item v-else label="挂载设备" required>
           <div style="width:100%">
             <div v-for="(a, i) in signForm.assets" :key="i" style="display:flex;gap:8px;margin-bottom:6px">
               <el-select v-model="a.assetId" filterable :loading="assetsLoading" placeholder="按序列号选择设备租赁台账中的设备" style="flex:1">

@@ -16,6 +16,7 @@ public class ContractListItem {
     private Long customerId;
     private String customerName;
     private String status;
+    private Boolean pendingSign;
     private Integer termMonths;
     private BigDecimal monthRent;
     /** 设备总价(含税)= 合同清单合计 */

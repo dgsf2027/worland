@@ -104,6 +104,16 @@ public class ContractController {
         return R.ok();
     }
 
+    @ApiOperation("切换「已投产待签章（暂缓逾期与罚息）」状态（V139）")
+    @RequireRole(value = {"财务", "老板"}, action = "切换合同签章状态", targetType = "contract")
+    @PutMapping("/{id}/pending-sign")
+    public R<Void> setPendingSign(@PathVariable Long id, @RequestBody java.util.Map<String, Object> body) {
+        boolean pending = body != null && Boolean.TRUE.equals(body.get("pendingSign"));
+        String detail = body != null && body.get("detail") != null ? String.valueOf(body.get("detail")) : null;
+        contractService.setPendingSign(id, pending, detail);
+        return R.ok();
+    }
+
     @ApiOperation("安全删除租赁合同（老板/财务 · 限未收款；自动释放挂载设备并清理计划）")
     @RequireRole(value = {"财务", "老板"}, action = "删除租赁合同", targetType = "contract")
     @org.springframework.web.bind.annotation.DeleteMapping("/{id}")

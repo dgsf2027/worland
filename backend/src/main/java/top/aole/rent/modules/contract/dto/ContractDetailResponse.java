@@ -19,6 +19,7 @@ public class ContractDetailResponse {
     private Long customerId;
     private String customerName;
     private String status;
+    private Boolean pendingSign;
     private String nature;
     private Integer termMonths;
     private BigDecimal monthRent;

@@ -11,6 +11,7 @@ ALTER TABLE yc_rent_purchase_contract ADD COLUMN install_done_date DATE DEFAULT 
 ALTER TABLE yc_rent_purchase_contract ADD COLUMN load_test_date DATE DEFAULT NULL;
 ALTER TABLE yc_rent_purchase_contract ADD COLUMN weigh_tons DECIMAL(10,2) DEFAULT NULL;
 ALTER TABLE yc_rent_purchase_contract ADD COLUMN pallet_slots INT DEFAULT NULL;
+ALTER TABLE yc_rent_purchase_contract ADD COLUMN asset_voucher_id BIGINT DEFAULT NULL;
 
 ALTER TABLE yc_rent_purchase_contract_term ADD COLUMN trigger_point VARCHAR(16) DEFAULT '审核通过';
 ALTER TABLE yc_rent_purchase_contract_term ADD COLUMN due_rule VARCHAR(24) DEFAULT 'after_days';

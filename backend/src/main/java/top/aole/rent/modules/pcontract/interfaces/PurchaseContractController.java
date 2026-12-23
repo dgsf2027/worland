@@ -68,12 +68,19 @@ public class PurchaseContractController {
         return R.ok();
     }
 
-    @ApiOperation("登记验收/资料审核通过(按月结规则重算各付款节点到期日)")
+    @ApiOperation("登记验收/资料审核通过(按月结规则重算各付款节点到期日并自动记固定资产入账凭证)")
     @RequireRole(value = {"老板", "财务", "供应链"}, action = "采购合同验收审核", targetType = "purchase_contract")
     @PostMapping("/{id}/acceptance")
     public R<PcDtos.Detail> recordAcceptance(@PathVariable Long id, @RequestBody PcDtos.AcceptanceRequest req) {
         service.recordAcceptance(id, req);
         return R.ok(service.detail(id));
+    }
+
+    @ApiOperation("在线编辑/拆分采购合同付款节点(已付节点受保护 · V139)")
+    @RequireRole(value = {"老板", "财务", "供应链"}, action = "调整采购付款节点", targetType = "purchase_contract")
+    @PutMapping("/{id}/terms")
+    public R<PcDtos.Detail> updateTerms(@PathVariable Long id, @RequestBody PcDtos.UpdateTermsRequest req) {
+        return R.ok(service.updateTerms(id, req == null ? null : req.getTerms()));
     }
 
     @ApiOperation("登记付款(须带回单,可一笔核销多个节点)")

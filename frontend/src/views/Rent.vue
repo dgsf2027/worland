@@ -89,26 +89,46 @@ const canFinance = ['财务', '老板'].includes(localStorage.getItem('rent_user
 type CashMode = 'match' | 'batch' | 'refund' | 'repay'
 const cash = reactive<{
   show: boolean; mode: CashMode; title: string; summary: string; bill?: BillItem; ids: number[]
-  caseId?: number; amount: number; proofFileIds: number[]; saving: boolean
-}>({ show: false, mode: 'match', title: '', summary: '', ids: [], amount: 0, proofFileIds: [], saving: false })
+  caseId?: number; amount: number; bankSerial: string; invoiceNo: string; invoiceDate: string
+  proofFileIds: number[]; saving: boolean
+}>({ show: false, mode: 'match', title: '', summary: '', ids: [], amount: 0, bankSerial: '', invoiceNo: '', invoiceDate: '', proofFileIds: [], saving: false })
 function openCash(mode: CashMode, opts: { bill?: BillItem; ids?: number[]; caseId?: number; title: string; summary: string; amount?: number }) {
   Object.assign(cash, {
     show: true, mode, bill: opts.bill, ids: opts.ids || [], caseId: opts.caseId, title: opts.title,
-    summary: opts.summary, amount: opts.amount || 0, proofFileIds: [], saving: false,
+    summary: opts.summary, amount: opts.amount || 0, bankSerial: '', invoiceNo: '',
+    invoiceDate: new Date().toISOString().slice(0, 10), proofFileIds: [], saving: false,
   })
 }
+const canSubmitCash = computed(() => {
+  if (cash.mode === 'match' || cash.mode === 'batch') {
+    return cash.proofFileIds.length > 0 || cash.bankSerial.trim().length > 0
+  }
+  return cash.proofFileIds.length > 0
+})
 async function submitCash() {
-  if (!cash.proofFileIds.length) { ElMessage.warning('请先上传回单'); return }
+  if (!canSubmitCash.value) {
+    ElMessage.warning(cash.mode === 'match' || cash.mode === 'batch' ? '请上传收款回单图片，或填写银行流水号（二选一）' : '请先上传回单')
+    return
+  }
   cash.saving = true
   try {
     if (cash.mode === 'match') {
-      const res = await matchBill(cash.bill!.id, { receivedAmount: cash.amount, proofFileIds: cash.proofFileIds })
+      const payload: Record<string, any> = {
+        receivedAmount: cash.amount,
+        proofFileIds: cash.proofFileIds,
+        bankSerial: cash.bankSerial.trim() || undefined,
+      }
+      if (cash.invoiceNo.trim()) {
+        payload.invoiceNo = cash.invoiceNo.trim()
+        payload.invoiceDate = cash.invoiceDate || undefined
+      }
+      const res = await matchBill(cash.bill!.id, payload)
       ElMessage.success(res.status === '部分已收'
         ? `已登记部分收款 ${money(cash.amount)}（累计已收 ${money(res.receivedAmount)}）`
-        : '已全额核销，销项发票已进入「待开票」队列')
+        : (cash.invoiceNo.trim() ? '已全额核销、自动生成双账凭证并登记 3% 销项专票' : '已全额核销并自动生成双账凭证，销项发票已进入「待开票」队列'))
     } else if (cash.mode === 'batch') {
-      await batchMatch(cash.ids, cash.proofFileIds)
-      ElMessage.success(`已批量核销 ${cash.ids.length} 张`)
+      await batchMatch(cash.ids, cash.proofFileIds, cash.bankSerial.trim() || undefined)
+      ElMessage.success(`已批量核销 ${cash.ids.length} 张并自动生成双账凭证`)
     } else if (cash.mode === 'refund') {
       await refundBill(cash.bill!.id, { amount: cash.amount, reason: '退款', proofFileIds: cash.proofFileIds })
       ElMessage.success('已生成退款单')
@@ -399,9 +419,9 @@ onMounted(() => {
       </el-tab-pane>
     </el-tabs>
 
-    <!-- 收付款登记:先传回单 -->
-    <el-dialog v-model="cash.show" :title="cash.title" width="500px" destroy-on-close>
-      <el-form label-width="100px">
+    <!-- 收付款登记:回单图片或银行流水号二选一，支持同窗同步登记 3% 销项专票 -->
+    <el-dialog v-model="cash.show" :title="cash.title" width="540px" destroy-on-close>
+      <el-form label-width="115px" size="small">
         <el-form-item label="单据">{{ cash.summary }}</el-form-item>
         <el-form-item v-if="cash.mode === 'match'" label="本次实收(元)">
           <el-input-number v-model="cash.amount" :min="0.01" :precision="2" controls-position="right" style="width:200px" />
@@ -410,14 +430,26 @@ onMounted(() => {
         <el-form-item v-if="cash.mode === 'refund'" label="退款金额">
           <el-input-number v-model="cash.amount" :min="0.01" :precision="2" controls-position="right" style="width:180px" />
         </el-form-item>
-        <el-form-item :label="cash.mode === 'refund' ? '退款回单' : '收款回单'" required>
-          <ProofUploader v-model="cash.proofFileIds" recognize-kind="receipt" @recognized="onReceiptRecognized" />
-          <div class="muted" style="margin-top:4px">上传银行回单图片/PDF 时自动 OCR 识别并回填实收金额</div>
+        <el-form-item v-if="cash.mode === 'match' || cash.mode === 'batch'" label="银行流水号">
+          <el-input v-model="cash.bankSerial" placeholder="填网银流水号可免传回单图（与下方回单二选一）" />
         </el-form-item>
+        <el-form-item :label="cash.mode === 'refund' ? '退款回单' : '收款回单'" :required="cash.mode === 'refund' || cash.mode === 'repay'">
+          <ProofUploader v-model="cash.proofFileIds" recognize-kind="receipt" @recognized="onReceiptRecognized" />
+          <div class="muted" style="margin-top:4px">上传银行回单图片/PDF 时自动 OCR 识别并回填实收金额（核销时与上方银行流水号二选一）</div>
+        </el-form-item>
+        <template v-if="cash.mode === 'match'">
+          <el-divider content-position="left" style="margin:12px 0">同窗顺手登记 3% 销项专票（可选 · 留空则进入待开票队列）</el-divider>
+          <el-form-item label="3% 销项发票号">
+            <el-input v-model="cash.invoiceNo" placeholder="已开票可直接填写票号，一窗办结收款+凭证+开票" />
+          </el-form-item>
+          <el-form-item v-if="cash.invoiceNo.trim()" label="开票日期">
+            <el-date-picker v-model="cash.invoiceDate" type="date" value-format="YYYY-MM-DD" style="width:180px" />
+          </el-form-item>
+        </template>
       </el-form>
       <template #footer>
         <el-button @click="cash.show = false">取消</el-button>
-        <el-button type="primary" :disabled="!cash.proofFileIds.length" :loading="cash.saving" @click="submitCash">确认</el-button>
+        <el-button type="primary" :disabled="!canSubmitCash" :loading="cash.saving" @click="submitCash">确认</el-button>
       </template>
     </el-dialog>
 

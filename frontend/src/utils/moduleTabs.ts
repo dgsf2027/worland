@@ -41,13 +41,8 @@ export const SUPPLIER_MODULE_TABS: ModuleTabItem[] = [
 
 export const PURCHASE_MODULE_TABS: ModuleTabItem[] = [
   {
-    label: '📑 采购合同与 40/30/30 付款',
+    label: '📑 采购合同与付款（唯一采购主线）',
     path: '/purchase-contract',
     match: (r) => r.path === '/purchase-contract',
-  },
-  {
-    label: '🛒 采购入库单（按单入库）',
-    path: '/purchase',
-    match: (r) => r.path === '/purchase',
   },
 ]

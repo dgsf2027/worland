@@ -36,6 +36,8 @@ public class PurchaseContract {
     private Integer palletSlots;
     private LocalDate acceptanceDate;
     private LocalDate auditPassDate;
+    /** 验收固定资产入账凭证ID（借1601固定资产 / 贷2202应付账款 · V139） */
+    private Long assetVoucherId;
     /** 执行中/已结清/作废 */
     private String status;
     private String remark;

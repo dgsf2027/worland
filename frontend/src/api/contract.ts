@@ -7,6 +7,7 @@ export interface ContractListItem {
   customerId: number
   customerName?: string
   status: string
+  pendingSign?: boolean
   termMonths: number
   monthRent: number
   /** 设备总价(含税)= 合同清单合计 */
@@ -126,6 +127,7 @@ export interface ContractDetail {
   customerId: number
   customerName?: string
   status: string
+  pendingSign?: boolean
   nature: string
   termMonths: number
   monthRent: number
@@ -201,6 +203,9 @@ export function fetchContractDetail(id: number): Promise<ContractDetail> {
 }
 export function deleteContract(id: number): Promise<void> {
   return request.delete(`/rent/contracts/${id}`)
+}
+export function setContractPendingSign(id: number, pendingSign: boolean, detail?: string): Promise<void> {
+  return request.put(`/rent/contracts/${id}/pending-sign`, { pendingSign, detail })
 }
 export function signContract(body: Record<string, any>): Promise<number> {
   return request.post('/rent/contracts', body)

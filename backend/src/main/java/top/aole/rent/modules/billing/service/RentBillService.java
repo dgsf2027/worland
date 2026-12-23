@@ -197,11 +197,23 @@ public class RentBillService {
         return match(id, req, "核销");
     }
 
-    /** 核销前先挂收款回单(10-07 纪要);action 区分 核销/还款。 */
+    /** 核销凭据放宽为「收款回单图片 或 银行流水号 二选一」(V139)；action 区分 核销/还款。 */
     @Transactional
     public BillDtos.BillItem match(Long id, BillDtos.MatchRequest req, String action) {
-        payProofService.bind(PayProofService.RENT_BILL, java.util.Collections.singletonList(id), action,
-                req == null ? null : req.getProofFileIds());
+        List<Long> proofs = req == null ? null : req.getProofFileIds();
+        String serial = (req == null || req.getBankSerial() == null) ? "" : req.getBankSerial().trim();
+        boolean hasProof = proofs != null && !proofs.isEmpty();
+        if (hasProof) {
+            payProofService.bind(PayProofService.RENT_BILL, java.util.Collections.singletonList(id), action, proofs);
+        } else if (serial.isEmpty()) {
+            throw new BizException(400, "请上传收款回单图片，或填写银行流水号（二选一）");
+        }
+        if (!serial.isEmpty() && req != null) {
+            String baseRemark = req.getRemark() == null ? "" : req.getRemark().trim();
+            if (!baseRemark.contains(serial)) {
+                req.setRemark((baseRemark.isEmpty() ? "银行流水核销" : baseRemark) + " [流水:" + serial + "]");
+            }
+        }
         return matchCore(id, req);
     }
 
@@ -250,8 +262,18 @@ public class RentBillService {
         Long voucherId = voucherService.postRentIncome(id, received, LocalDate.now(),
                 contractNo(b.getContractId()), b.getPeriodNo() != null ? b.getPeriodNo() : 0);
         b.setVoucherId(voucherId);
-        // 核销结清后自动生成待开销项发票提醒(合同约定如 10 个工作日内开 3% 专票)
-        if (fullyPaid && "正常".equals(b.getBillKind()) && !"已开票".equals(b.getInvoiceStatus())) {
+        // V139: 核销弹窗内若同步填写了销项发票号，一窗直接完成 3% 专票登记；否则全额核销后自动进入「待开票」队列
+        String inlineInvNo = (req == null || req.getInvoiceNo() == null) ? "" : req.getInvoiceNo().trim();
+        if (!inlineInvNo.isEmpty()) {
+            Contract c = b.getContractId() == null ? null : contractMapper.selectById(b.getContractId());
+            BigDecimal invTax = req.getInvoiceTaxRate() != null ? req.getInvoiceTaxRate()
+                    : (c != null && c.getInvoiceTaxRate() != null ? c.getInvoiceTaxRate() : new BigDecimal("0.0300"));
+            b.setInvoiceStatus("已开票");
+            b.setInvoiceNo(inlineInvNo);
+            b.setInvoiceDate(req.getInvoiceDate() != null ? req.getInvoiceDate() : LocalDate.now());
+            b.setInvoiceAmount(req.getInvoiceAmount() != null ? req.getInvoiceAmount().setScale(2, java.math.RoundingMode.HALF_UP) : totalReceived);
+            b.setInvoiceTaxRate(invTax);
+        } else if (fullyPaid && "正常".equals(b.getBillKind()) && !"已开票".equals(b.getInvoiceStatus())) {
             Contract c = b.getContractId() == null ? null : contractMapper.selectById(b.getContractId());
             int deadlineDays = c != null && c.getInvoiceDeadlineDays() != null ? c.getInvoiceDeadlineDays() : 10;
             BigDecimal invTax = c != null && c.getInvoiceTaxRate() != null ? c.getInvoiceTaxRate() : new BigDecimal("0.0300");
@@ -288,14 +310,29 @@ public class RentBillService {
 
     @Transactional
     public List<BillDtos.BillItem> batchMatch(List<Long> ids, List<Long> proofFileIds) {
+        return batchMatch(ids, proofFileIds, null);
+    }
+
+    @Transactional
+    public List<BillDtos.BillItem> batchMatch(List<Long> ids, List<Long> proofFileIds, String bankSerial) {
         if (ids == null || ids.isEmpty()) {
             throw new BizException(400, "批量核销 ids 不能为空");
         }
-        // 一张银行回单对应这一批收租单
-        payProofService.bind(PayProofService.RENT_BILL, ids, "批量核销", proofFileIds);
+        String serial = bankSerial == null ? "" : bankSerial.trim();
+        boolean hasProof = proofFileIds != null && !proofFileIds.isEmpty();
+        if (hasProof) {
+            payProofService.bind(PayProofService.RENT_BILL, ids, "批量核销", proofFileIds);
+        } else if (serial.isEmpty()) {
+            throw new BizException(400, "批量核销须上传银行回单图片，或填写银行流水号（二选一）");
+        }
         List<BillDtos.BillItem> out = new ArrayList<>();
         for (Long id : ids) {
-            out.add(matchCore(id, null));   // 各单按应收全额核销
+            BillDtos.MatchRequest mr = null;
+            if (!serial.isEmpty()) {
+                mr = new BillDtos.MatchRequest();
+                mr.setRemark("批量流水核销 [流水:" + serial + "]");
+            }
+            out.add(matchCore(id, mr));   // 各单按应收全额核销
         }
         return out;
     }

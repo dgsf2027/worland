@@ -86,8 +86,19 @@ public class ContractSignRequest {
     /** 是否立即生效签约(默认 true);false=仅存草稿不产生副作用 */
     private Boolean activate;
 
-    /** 挂载设备(至少 1 台;设备须已存在) */
-    @NotNull(message = "至少挂 1 台设备")
+    /** 已投产待签章(true=正常挂应收与提折旧，暂缓逾期违约告警与罚息 · V139) */
+    private Boolean pendingSign;
+
+    /** 免前置选设备签约时的自动建档标的品类（如 播种墙/货架 · V139） */
+    private String autoAssetCategory;
+
+    /** 免前置选设备签约时的自动建档标的型号 */
+    private String autoAssetModel;
+
+    /** 免前置选设备签约时的实际采购单价（可空，缺省取 finalDealPrice） */
+    private BigDecimal autoAssetPurchasePrice;
+
+    /** 挂载设备(可选：为空时按 autoAssetCategory + finalDealPrice 由系统自动建档资产 · V139) */
     private List<AssetLink> assets;
 
     @Data

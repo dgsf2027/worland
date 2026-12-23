@@ -110,6 +110,7 @@ public class ContractService {
             it.setCustomerId(c.getCustomerId());
             it.setCustomerName(customerName(c.getCustomerId()));
             it.setStatus(c.getStatus());
+            it.setPendingSign(Integer.valueOf(1).equals(c.getPendingSign()));
             it.setTermMonths(c.getTermMonths());
             it.setMonthRent(c.getMonthRent());
             it.setEquipmentTotal(seeCost ? c.getEquipmentTotal() : null);
@@ -135,8 +136,13 @@ public class ContractService {
     @Transactional
     public Long sign(ContractSignRequest req) {
         validateNature(req.getNature(), req.getRemark());
-        if (req.getAssets() == null || req.getAssets().isEmpty()) {
-            throw new BizException(400, "至少挂 1 台设备");
+        boolean hasPreAssets = req.getAssets() != null && !req.getAssets().isEmpty();
+        if (!hasPreAssets) {
+            boolean hasAutoSpec = (req.getAutoAssetCategory() != null && !req.getAutoAssetCategory().trim().isEmpty())
+                    || (req.getFinalDealPrice() != null && req.getFinalDealPrice().signum() > 0);
+            if (!hasAutoSpec || req.getMonthRent() == null || req.getMonthRent().signum() <= 0) {
+                throw new BizException(400, "请挂载至少 1 台已有设备，或填写标的品类/评估原值及月租由系统自动建档");
+            }
         }
         Contract dup = contractMapper.selectOne(new LambdaQueryWrapper<Contract>()
                 .eq(Contract::getNo, req.getNo().trim()));
@@ -148,14 +154,47 @@ public class ContractService {
         if (cust == null) {
             throw new BizException(404, "客户不存在: id=" + req.getCustomerId());
         }
-        // 设备须已存在(先签约后采购挂已建档设备)
+        // 设备:若已选现有设备则校验加载；否则免前置建资产，按标的要素自动建档（V139）
         List<Asset> assets = new ArrayList<>();
-        for (ContractSignRequest.AssetLink link : req.getAssets()) {
-            Asset a = assetMapper.selectById(link.getAssetId());
-            if (a == null || Integer.valueOf(1).equals(a.getIsDeleted())) {
-                throw new BizException(404, "设备不存在: id=" + link.getAssetId());
+        if (hasPreAssets) {
+            for (ContractSignRequest.AssetLink link : req.getAssets()) {
+                Asset a = assetMapper.selectById(link.getAssetId());
+                if (a == null || Integer.valueOf(1).equals(a.getIsDeleted())) {
+                    throw new BizException(404, "设备不存在: id=" + link.getAssetId());
+                }
+                assets.add(a);
             }
-            assets.add(a);
+        } else {
+            String cat = (req.getAutoAssetCategory() != null && !req.getAutoAssetCategory().trim().isEmpty())
+                    ? req.getAutoAssetCategory().trim()
+                    : ((req.getNo().contains("播种墙") || req.getNo().toUpperCase().contains("BZ")) ? "播种墙" : "货架");
+            boolean isSorter = "播种墙".equals(cat);
+            BigDecimal deal = req.getFinalDealPrice() != null ? req.getFinalDealPrice().setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+            BigDecimal cost = req.getAutoAssetPurchasePrice() != null && req.getAutoAssetPurchasePrice().signum() > 0
+                    ? req.getAutoAssetPurchasePrice().setScale(2, RoundingMode.HALF_UP) : deal;
+            top.aole.rent.modules.asset.dto.AssetSaveRequest asr = new top.aole.rent.modules.asset.dto.AssetSaveRequest();
+            asr.setCategory(cat);
+            asr.setAssetMode(isSorter ? "单机设备" : "工程套装");
+            asr.setModel(req.getAutoAssetModel() != null && !req.getAutoAssetModel().trim().isEmpty()
+                    ? req.getAutoAssetModel().trim()
+                    : cust.getName() + " · " + req.getNo().trim() + (isSorter ? " 播种墙" : " 工程套装"));
+            asr.setMarketPrice(deal.signum() > 0 ? deal : null);
+            asr.setPurchasePrice(cost.signum() > 0 ? cost : null);
+            asr.setDealPriceOverride(deal.signum() > 0 ? deal : null);
+            asr.setWarrantyYears(isSorter ? 1 : 5);
+            LocalDate startD = req.getStartDate() != null ? req.getStartDate()
+                    : (req.getSignDate() != null ? req.getSignDate() : LocalDate.now());
+            asr.setWarrantyStartDate(startD);
+            asr.setWarrantyEndDate(startD.plusYears(isSorter ? 1 : 5).minusDays(1));
+            asr.setRemark("由合同 " + req.getNo().trim() + " 签约免前置自动建档");
+            Long newAssetId = assetService.create(asr);
+            Asset created = assetMapper.selectById(newAssetId);
+            if (created == null) {
+                created = new Asset();
+                created.setId(newAssetId);
+                created.setCategory(cat);
+            }
+            assets.add(created);
         }
 
         // 租期:优先入参 → 首台品类 term_months → 36
@@ -163,8 +202,8 @@ public class ContractService {
                 ? req.getTermMonths() : lifeMonths(assets.get(0).getCategory());
 
         // 月租合计与单台分摊
-        BigDecimal monthRent = resolveMonthRent(req);
-        List<BigDecimal> allocs = resolveAllocs(req, monthRent);
+        BigDecimal monthRent = hasPreAssets ? resolveMonthRent(req) : req.getMonthRent().setScale(2, RoundingMode.HALF_UP);
+        List<BigDecimal> allocs = hasPreAssets ? resolveAllocs(req, monthRent) : java.util.Collections.singletonList(monthRent);
 
         boolean activate = req.getActivate() == null || req.getActivate();
         LocalDate signDate = req.getSignDate() != null ? req.getSignDate() : LocalDate.now();
@@ -197,6 +236,7 @@ public class ContractService {
         String resolvedNature = (req.getNature() == null || req.getNature().trim().isEmpty()) ? NATURE : req.getNature().trim();
         c.setNature(resolvedNature);
         c.setStatus(activate ? "生效" : "草稿");
+        c.setPendingSign(Boolean.TRUE.equals(req.getPendingSign()) ? 1 : 0);
         c.setSignDate(signDate);
         c.setStartDate(startDate);
         c.setPayDayOfMonth(req.getPayDayOfMonth());
@@ -334,6 +374,7 @@ public class ContractService {
         r.setCustomerId(c.getCustomerId());
         r.setCustomerName(customerName(c.getCustomerId()));
         r.setStatus(c.getStatus());
+        r.setPendingSign(Integer.valueOf(1).equals(c.getPendingSign()));
         r.setNature(c.getNature());
         r.setTermMonths(c.getTermMonths());
         r.setMonthRent(c.getMonthRent());
@@ -843,6 +884,39 @@ public class ContractService {
         contractMapper.deleteById(id);
         auditLogService.record("删除租赁合同", "contract", id, AuditLogService.EXECUTED,
                 "安全删除租赁合同 " + origNo + "，释放 " + links.size() + " 套/台设备");
+    }
+
+    /** 切换「已投产待签章（暂缓逾期/罚息）」标记（V139）：待签章时把未收逾期单恢复为待收，确认正式签章后恢复正常履约监控。 */
+    @Transactional
+    public void setPendingSign(Long id, boolean pendingSign, String detail) {
+        Contract c = load(id);
+        int next = pendingSign ? 1 : 0;
+        int prev = Integer.valueOf(1).equals(c.getPendingSign()) ? 1 : 0;
+        c.setPendingSign(next);
+        if (!pendingSign && c.getSignDate() == null) {
+            c.setSignDate(LocalDate.now());
+        }
+        contractMapper.updateById(c);
+        int resetBills = 0;
+        if (pendingSign) {
+            List<RentBill> overdueUnpaid = rentBillMapper.selectList(new LambdaQueryWrapper<RentBill>()
+                    .eq(RentBill::getContractId, id)
+                    .eq(RentBill::getStatus, "逾期")
+                    .eq(RentBill::getBillKind, "正常"));
+            for (RentBill b : overdueUnpaid) {
+                if (b.getReceivedAmount() == null || b.getReceivedAmount().signum() == 0) {
+                    b.setStatus("待收");
+                    rentBillMapper.updateById(b);
+                    resetBills++;
+                }
+            }
+        }
+        String note = (detail != null && !detail.trim().isEmpty()) ? detail.trim()
+                : (pendingSign ? "标为已投产待签章（暂缓逾期与罚息" + (resetBills > 0 ? "，回退" + resetBills + "笔逾期单为待收" : "") + "）"
+                : "确认已正式盖章签署，恢复正常履约与逾期监控");
+        recordChange(id, "签章状态", false, "pendingSign=" + prev, "pendingSign=" + next, note);
+        auditLogService.record(pendingSign ? "合同标为待签章" : "合同确认已签章", "contract", id, AuditLogService.EXECUTED,
+                c.getNo() + " · " + note);
     }
 
     // ============ 合同付款方式(V118) ============

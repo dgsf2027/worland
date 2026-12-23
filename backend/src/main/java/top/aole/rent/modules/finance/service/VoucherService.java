@@ -224,6 +224,23 @@ public class VoucherService {
                 summary == null ? "采购入库应付 " + amount + "元" : summary, lines);
     }
 
+    /** 采购合同直发验收 → 固定资产入账与应付挂账凭证(dr 1601 固定资产 / cr 2202 应付账款, tax 账套 · V139)。幂等。 */
+    @Transactional
+    public Long postPurchaseContractAcceptance(Long pcId, BigDecimal amount, LocalDate bizDate, String summary) {
+        if (pcId == null || amount == null || amount.signum() <= 0) {
+            return null;
+        }
+        Long exist = existingTaxVoucher("purchase_contract", pcId);
+        if (exist != null) {
+            return exist;
+        }
+        List<Entry> lines = new ArrayList<>();
+        lines.add(dr(ACC_FIXED, ACC_FIXED_N, amount));
+        lines.add(cr(ACC_AP, ACC_AP_N, amount));
+        return post("purchase_contract", pcId, BOOK_TAX, bizDate != null ? bizDate : LocalDate.now(), "payable", amount,
+                summary == null ? "采购合同验收固定资产入账 " + amount + "元" : summary, lines);
+    }
+
     // ================= 供应商付款 → 付款凭证(税务账 · 月度资金收支表同步穿透读取) =================
 
     /** 供应商付款 → 付款凭证(dr 应付账款 / cr 银行存款,tax 账套)。幂等:同付款已过账则返既有凭证。 */

@@ -306,6 +306,16 @@ public class PurchaseContractService {
         if (req.getWarrantyYears() != null) c.setWarrantyYears(req.getWarrantyYears());
         if (req.getDeliveryAddress() != null) c.setDeliveryAddress(req.getDeliveryAddress());
         if (req.getDeliveryContact() != null) c.setDeliveryContact(req.getDeliveryContact());
+
+        // V139: 采购合同验收合格自动记固定资产入账与应付挂账凭证（借1601固定资产 / 贷2202应付账款），彻底闭环防2202负余额
+        if (c.getAcceptanceDate() != null && c.getAssetVoucherId() == null) {
+            Long vid = voucherService.postPurchaseContractAcceptance(
+                    c.getId(), c.getTotalAmount(), c.getAcceptanceDate(),
+                    "采购验收固定资产入账 " + c.getContractNo() + " " + c.getTotalAmount() + "元");
+            if (vid != null) {
+                c.setAssetVoucherId(vid);
+            }
+        }
         contractMapper.updateById(c);
 
         for (PurchaseContractTerm t : terms(pcId)) {
@@ -321,7 +331,109 @@ public class PurchaseContractService {
         }
         auditLogService.record("采购合同验收审核", "purchase_contract", pcId, AuditLogService.EXECUTED,
                 c.getContractNo() + " 过磅=" + c.getWeighTons() + "吨 验收日=" + c.getAcceptanceDate()
-                        + " 审核日=" + c.getAuditPassDate());
+                        + " 审核日=" + c.getAuditPassDate()
+                        + (c.getAssetVoucherId() != null ? " · 资产入账凭证#" + c.getAssetVoucherId() : ""));
+    }
+
+    /** 在线编辑/拆分采购合同付款节点（V139）：已核销节点保护金额不可低于已付额，未付节点可自由增改拆期。 */
+    @Transactional(rollbackFor = Exception.class)
+    public PcDtos.Detail updateTerms(Long pcId, List<PcDtos.TermInput> inputs) {
+        PurchaseContract c = requireActive(pcId);
+        if (inputs == null || inputs.isEmpty()) {
+            throw new BizException(400, "请至少保留一个付款节点");
+        }
+        BigDecimal total = c.getTotalAmount();
+        List<PurchaseContractTerm> existingTerms = terms(pcId);
+        Map<Long, PurchaseContractTerm> existingMap = existingTerms.stream()
+                .collect(Collectors.toMap(PurchaseContractTerm::getId, t -> t));
+        Map<Long, BigDecimal> paidMap = paidByTerm(pcId);
+
+        BigDecimal sum = BigDecimal.ZERO;
+        List<BigDecimal> amounts = new ArrayList<>();
+        java.util.Set<Long> keepIds = new java.util.HashSet<>();
+        for (PcDtos.TermInput in : inputs) {
+            if (blank(in.getStageName())) {
+                throw new BizException(400, "付款节点名称不能为空");
+            }
+            BigDecimal a;
+            if (in.getAmount() != null) {
+                a = money(in.getAmount());
+            } else if (in.getRatio() != null) {
+                a = total.multiply(in.getRatio()).setScale(2, RoundingMode.HALF_UP);
+            } else {
+                throw new BizException(400, "节点「" + in.getStageName() + "」须填比例或金额");
+            }
+            if (a.signum() <= 0) {
+                throw new BizException(400, "节点「" + in.getStageName() + "」金额须大于 0");
+            }
+            if (in.getId() != null && existingMap.containsKey(in.getId())) {
+                BigDecimal alreadyPaid = paidMap.getOrDefault(in.getId(), BigDecimal.ZERO);
+                if (a.compareTo(alreadyPaid) < 0) {
+                    throw new BizException(400, "节点「" + in.getStageName() + "」已付款 ¥" + alreadyPaid + "，不可调低于已付金额");
+                }
+                keepIds.add(in.getId());
+            }
+            amounts.add(a);
+            sum = sum.add(a);
+        }
+        if (sum.subtract(total).abs().compareTo(TOL) > 0) {
+            throw new BizException(400, "付款节点合计 " + sum + " 与合同含税总价 " + total + " 不一致");
+        }
+        // 已发生付款核销的旧节点不可被移除
+        for (PurchaseContractTerm old : existingTerms) {
+            BigDecimal alreadyPaid = paidMap.getOrDefault(old.getId(), BigDecimal.ZERO);
+            if (alreadyPaid.signum() > 0 && !keepIds.contains(old.getId())) {
+                throw new BizException(400, "节点「" + old.getStageName() + "」已核销付款 ¥" + alreadyPaid + "，不可删除");
+            }
+        }
+        // 删除未付款且不再保留的旧节点
+        for (PurchaseContractTerm old : existingTerms) {
+            if (!keepIds.contains(old.getId())) {
+                termMapper.deleteById(old.getId());
+            }
+        }
+        // 更新保留节点 & 新增节点
+        for (int i = 0; i < inputs.size(); i++) {
+            PcDtos.TermInput in = inputs.get(i);
+            BigDecimal amt = amounts.get(i);
+            BigDecimal ratio = in.getRatio() != null ? in.getRatio()
+                    : (total.signum() > 0 ? amt.divide(total, 4, RoundingMode.HALF_UP) : null);
+            LocalDate base = resolveTermBaseDate(c, in.getTriggerPoint());
+            LocalDate due = in.getDueDate() != null ? in.getDueDate()
+                    : (base != null ? top.aole.rent.modules.contract.service.PaymentDueDateCalculator.computeDueDate(
+                            base, in.getDueRule(), in.getDueDays(), in.getDueDayOfMonth()) : null);
+            if (in.getId() != null && existingMap.containsKey(in.getId())) {
+                PurchaseContractTerm t = existingMap.get(in.getId());
+                t.setSortNo(i + 1);
+                t.setStageName(in.getStageName().trim());
+                t.setRatio(ratio);
+                t.setAmount(amt);
+                t.setTriggerPoint(in.getTriggerPoint());
+                t.setDueRule(top.aole.rent.modules.contract.service.PaymentDueDateCalculator.normalizeRule(in.getDueRule()));
+                t.setDueDays(in.getDueDays() == null ? 0 : in.getDueDays());
+                t.setDueDayOfMonth(in.getDueDayOfMonth());
+                t.setDueDate(due);
+                t.setConditionText(in.getConditionText());
+                termMapper.updateById(t);
+            } else {
+                PurchaseContractTerm t = new PurchaseContractTerm();
+                t.setPcId(pcId);
+                t.setSortNo(i + 1);
+                t.setStageName(in.getStageName().trim());
+                t.setRatio(ratio);
+                t.setAmount(amt);
+                t.setTriggerPoint(in.getTriggerPoint());
+                t.setDueRule(top.aole.rent.modules.contract.service.PaymentDueDateCalculator.normalizeRule(in.getDueRule()));
+                t.setDueDays(in.getDueDays() == null ? 0 : in.getDueDays());
+                t.setDueDayOfMonth(in.getDueDayOfMonth());
+                t.setDueDate(due);
+                t.setConditionText(in.getConditionText());
+                termMapper.insert(t);
+            }
+        }
+        auditLogService.record("调整采购付款节点", "purchase_contract", pcId, AuditLogService.EXECUTED,
+                c.getContractNo() + " 节点更新为 " + inputs.size() + " 期（合计 ¥" + total + "）");
+        return detail(pcId);
     }
 
     /** 安全删除采购合同（老板/财务 · 限无有效付款且无有效进项发票；自动解绑关联采购单）。 */
@@ -391,11 +503,18 @@ public class PurchaseContractService {
             if (row == null || money(row.getAmount()).signum() <= 0 || row.getPaidDate() == null) {
                 throw new BizException(400, "请逐笔填写大于 0 的金额和付款日期");
             }
-            if (row.getProofFileIds() == null || row.getProofFileIds().size() != 1 || row.getProofFileIds().get(0) == null) {
-                throw new BizException(400, "逐笔登记时每笔付款须对应一份回单");
+            boolean hasProof = row.getProofFileIds() != null && !row.getProofFileIds().isEmpty() && row.getProofFileIds().get(0) != null;
+            boolean hasSerial = !blank(row.getBankSerial());
+            if (!hasProof && !hasSerial) {
+                throw new BizException(400, "每笔付款须上传银行回单图片，或填写银行流水号（二选一）");
             }
-            if (!files.add(row.getProofFileIds().get(0))) throw new BizException(400, "同一回单不能重复登记到多笔付款");
-            if (!blank(row.getBankSerial()) && !serials.add(row.getBankSerial().trim())) {
+            if (hasProof) {
+                if (row.getProofFileIds().size() != 1) {
+                    throw new BizException(400, "逐笔登记时每笔付款对应一份回单");
+                }
+                if (!files.add(row.getProofFileIds().get(0))) throw new BizException(400, "同一回单不能重复登记到多笔付款");
+            }
+            if (hasSerial && !serials.add(row.getBankSerial().trim())) {
                 throw new BizException(400, "本批次银行流水号重复，请核对回单");
             }
             if (row.getBankSerial() != null && row.getBankSerial().length() > 64) throw new BizException(400, "银行流水号不能超过 64 字");
@@ -404,7 +523,9 @@ public class PurchaseContractService {
         if (paidTotal(pcId).add(total).compareTo(locked.getTotalAmount()) > 0) {
             throw new BizException(400, "本批次付款合计将超过合同剩余未付金额");
         }
-        payProofService.assertUnusedForPayment(new ArrayList<>(files));
+        if (!files.isEmpty()) {
+            payProofService.assertUnusedForPayment(new ArrayList<>(files));
+        }
         List<Long> ids = new ArrayList<>();
         // 外层事务覆盖内部 pay 调用，无需逐笔单独开启事务。
         for (PcDtos.PaymentRequest row : rows) ids.add(pay(pcId, row));
@@ -470,8 +591,13 @@ public class PurchaseContractService {
         p.setRemark(req.getRemark());
         p.setCreateByName(u.getUserName());
         paymentMapper.insert(p);
-        // 回单必传:缺回单/文件不合规抛 400,整个事务(含上面的付款行)回滚
-        payProofService.bind(PAYMENT_BIZ, Collections.singletonList(p.getId()), "付款", req.getProofFileIds());
+        // V139: 放宽为「回单图片 或 银行流水号 二选一」
+        boolean hasProof = req.getProofFileIds() != null && !req.getProofFileIds().isEmpty();
+        if (hasProof) {
+            payProofService.bind(PAYMENT_BIZ, Collections.singletonList(p.getId()), "付款", req.getProofFileIds());
+        } else if (serial == null) {
+            throw new BizException(400, "请上传银行回单图片，或填写银行流水号（二选一）");
+        }
         for (Map.Entry<Long, BigDecimal> e : thisRound.entrySet()) {
             SupplierPaymentAlloc a = new SupplierPaymentAlloc();
             a.setPaymentId(p.getId());
@@ -881,6 +1007,7 @@ public class PurchaseContractService {
         v.setPalletSlots(c.getPalletSlots());
         v.setAcceptanceDate(c.getAcceptanceDate());
         v.setAuditPassDate(c.getAuditPassDate());
+        v.setAssetVoucherId(c.getAssetVoucherId());
         v.setStatus(c.getStatus());
         v.setRemark(c.getRemark());
         PcDtos.Summary sm = new PcDtos.Summary();
@@ -892,6 +1019,7 @@ public class PurchaseContractService {
         sm.setUnpaid(c.getTotalAmount().subtract(paid));
         sm.setUninvoiced(c.getTotalAmount().subtract(inv));
         sm.setPaidNotInvoiced(paid.subtract(inv).max(BigDecimal.ZERO));
+        sm.setInvoicedNotPaid(inv.subtract(paid).max(BigDecimal.ZERO));
         v.setSummary(sm);
         return v;
     }
