@@ -261,6 +261,62 @@ public class ProjectService {
         return detail(id);
     }
 
+    /**
+     * 更新项目「物权风控四件套」（V140）：
+     * ① 正式签章《设备租赁合同》原件；② 《设备交付验收合格确认书》+现场铭牌实拍；
+     * ③ 中登网动产融资统一登记编号及有效期；④ 设备财产保险单号/保额/第一受益人及到期日。
+     */
+    @Transactional
+    public ProjectDtos.Detail updatePropertyRights(Long id, ProjectDtos.PropertyRightsRequest req) {
+        Project p = load(id);
+        if (req == null) {
+            throw new BizException(400, "物权风控参数不能为空");
+        }
+        if (req.getSignedContractVerified() != null) {
+            p.setSignedContractVerified(req.getSignedContractVerified() ? 1 : 0);
+        }
+        p.setSignedContractDate(req.getSignedContractDate());
+        if (req.getDeliveryNameplateVerified() != null) {
+            p.setDeliveryNameplateVerified(req.getDeliveryNameplateVerified() ? 1 : 0);
+        }
+        p.setZhongdengRegNo(trimToNull(req.getZhongdengRegNo()));
+        p.setZhongdengRegDate(req.getZhongdengRegDate());
+        p.setZhongdengExpireDate(req.getZhongdengExpireDate());
+        p.setInsurancePolicyNo(trimToNull(req.getInsurancePolicyNo()));
+        p.setInsuranceAmount(req.getInsuranceAmount());
+        p.setInsuranceBeneficiary(trimToNull(req.getInsuranceBeneficiary()));
+        p.setInsuranceExpireDate(req.getInsuranceExpireDate());
+
+        // MyBatis-Plus updateById 默认忽略 null，使用显式 LambdaUpdateWrapper 确保清空可选字段时也能落库
+        projectMapper.update(null, new LambdaUpdateWrapper<Project>()
+                .eq(Project::getId, p.getId())
+                .set(Project::getSignedContractVerified, p.getSignedContractVerified() != null ? p.getSignedContractVerified() : 0)
+                .set(Project::getSignedContractDate, p.getSignedContractDate())
+                .set(Project::getDeliveryNameplateVerified, p.getDeliveryNameplateVerified() != null ? p.getDeliveryNameplateVerified() : 0)
+                .set(Project::getZhongdengRegNo, p.getZhongdengRegNo())
+                .set(Project::getZhongdengRegDate, p.getZhongdengRegDate())
+                .set(Project::getZhongdengExpireDate, p.getZhongdengExpireDate())
+                .set(Project::getInsurancePolicyNo, p.getInsurancePolicyNo())
+                .set(Project::getInsuranceAmount, p.getInsuranceAmount())
+                .set(Project::getInsuranceBeneficiary, p.getInsuranceBeneficiary())
+                .set(Project::getInsuranceExpireDate, p.getInsuranceExpireDate()));
+
+        if (Boolean.TRUE.equals(req.getClearPendingSign()) && Integer.valueOf(1).equals(p.getSignedContractVerified())
+                && p.getRentContractId() != null) {
+            contractMapper.update(null, new LambdaUpdateWrapper<Contract>()
+                    .eq(Contract::getId, p.getRentContractId())
+                    .set(Contract::getPendingSign, 0));
+        }
+
+        List<ProjectDtos.RightsItem> items = evaluatePropertyRights(p,
+                p.getRentContractId() == null ? null : contractMapper.selectById(p.getRentContractId()));
+        long score = items.stream().filter(ProjectDtos.RightsItem::isDone).count();
+        auditLogService.record("更新物权风控四件套", "project", p.getId(), AuditLogService.EXECUTED,
+                p.getProjectNo() + " 完备度=" + score + "/4 中登=" + (p.getZhongdengRegNo() != null ? p.getZhongdengRegNo() : "未登")
+                        + " 保单=" + (p.getInsurancePolicyNo() != null ? p.getInsurancePolicyNo() : "未保"));
+        return detail(id);
+    }
+
     /** 一键按「工程套装」为本项目建一套资产台账（例如整套 2279 货位 45 吨重型货架只建 1 套，不拆单件）。 */
     @Transactional
     public Long createKitAsset(Long projectId, ProjectDtos.CreateKitAssetRequest req) {
@@ -440,6 +496,17 @@ public class ProjectService {
         it.setAcceptanceDate(p.getAcceptanceDate());
         it.setWarrantyEndDate(p.getWarrantyEndDate());
         it.setCostVisible(seeCost);
+        List<ProjectDtos.RightsItem> rightsItems = evaluatePropertyRights(p, rc);
+        int score = (int) rightsItems.stream().filter(ProjectDtos.RightsItem::isDone).count();
+        List<String> missing = new ArrayList<>();
+        for (ProjectDtos.RightsItem ri : rightsItems) {
+            if (!ri.isDone()) missing.add(ri.getTitle());
+        }
+        it.setRightsScore(score);
+        it.setRightsComplete(score == 4);
+        it.setMissingRights(missing);
+        it.setZhongdengExpireDate(p.getZhongdengExpireDate());
+        it.setInsuranceExpireDate(p.getInsuranceExpireDate());
         it.setSteps(steps);
 
         if (pano != null) {
@@ -517,10 +584,119 @@ public class ProjectService {
         d.setQuoteMonthRent(p.getQuoteMonthRent());
         d.setQuoteBuyoutPrice(p.getQuoteBuyoutPrice());
         d.setRemark(p.getRemark());
+        d.setSignedContractVerified(Integer.valueOf(1).equals(p.getSignedContractVerified()));
+        d.setSignedContractDate(p.getSignedContractDate());
+        d.setDeliveryNameplateVerified(Integer.valueOf(1).equals(p.getDeliveryNameplateVerified()));
+        d.setZhongdengRegNo(p.getZhongdengRegNo());
+        d.setZhongdengRegDate(p.getZhongdengRegDate());
+        d.setZhongdengExpireDate(p.getZhongdengExpireDate());
+        d.setInsurancePolicyNo(p.getInsurancePolicyNo());
+        d.setInsuranceAmount(p.getInsuranceAmount());
+        d.setInsuranceBeneficiary(p.getInsuranceBeneficiary());
+        d.setInsuranceExpireDate(p.getInsuranceExpireDate());
+        d.setRentContractPendingSign(rc != null && Integer.valueOf(1).equals(rc.getPendingSign()));
+        List<ProjectDtos.RightsItem> rightsItems = evaluatePropertyRights(p, rc);
+        int score = (int) rightsItems.stream().filter(ProjectDtos.RightsItem::isDone).count();
+        List<String> missing = new ArrayList<>();
+        for (ProjectDtos.RightsItem ri : rightsItems) {
+            if (!ri.isDone()) missing.add(ri.getTitle());
+        }
+        d.setRightsScore(score);
+        d.setRightsComplete(score == 4);
+        d.setMissingRights(missing);
+        d.setRightsItems(rightsItems);
         d.setCostVisible(seeCost);
         d.setSteps(steps);
         d.setPanorama(pano);
         return d;
+    }
+
+    /** 评估单个项目的物权风控四件套（0~4 项完备度 + 到期/受益人风险提示）。 */
+    public static List<ProjectDtos.RightsItem> evaluatePropertyRights(Project p, Contract rc) {
+        LocalDate today = LocalDate.now();
+        List<ProjectDtos.RightsItem> out = new ArrayList<>(4);
+
+        // ① 正式签章《设备租赁合同》原件
+        ProjectDtos.RightsItem r1 = new ProjectDtos.RightsItem();
+        r1.setCode("signed_contract");
+        r1.setTitle("正式签章租赁合同原件");
+        boolean c1 = Integer.valueOf(1).equals(p.getSignedContractVerified());
+        r1.setDone(c1);
+        if (c1) {
+            r1.setDetail(p.getSignedContractDate() != null ? "已归档（签章日 " + p.getSignedContractDate() + "）" : "已归档");
+        } else {
+            r1.setDetail("待回签归档原件");
+            if (rc != null && Integer.valueOf(1).equals(rc.getPendingSign())) {
+                r1.setWarning("关联租赁合同当前为「已投产待签章」，请尽快回签盖章");
+            }
+        }
+        out.add(r1);
+
+        // ② 《设备交付验收合格确认书》+ 现场铭牌实拍
+        ProjectDtos.RightsItem r2 = new ProjectDtos.RightsItem();
+        r2.setCode("delivery_nameplate");
+        r2.setTitle("交付验收单+铭牌实拍");
+        boolean c2 = Integer.valueOf(1).equals(p.getDeliveryNameplateVerified());
+        r2.setDone(c2);
+        r2.setDetail(c2
+                ? ("已确认验收单及铭牌归档" + (p.getAcceptanceDate() != null ? "（验收日 " + p.getAcceptanceDate() + "）" : ""))
+                : (p.getAcceptanceDate() != null ? "已录验收日 " + p.getAcceptanceDate() + "，待核对确认书与铭牌照" : "待上传确认书与现场铭牌实拍"));
+        out.add(r2);
+
+        // ③ 中登网动产融资统一登记
+        ProjectDtos.RightsItem r3 = new ProjectDtos.RightsItem();
+        r3.setCode("zhongdeng");
+        r3.setTitle("中登网动产登记");
+        boolean hasZd = p.getZhongdengRegNo() != null && !p.getZhongdengRegNo().trim().isEmpty();
+        boolean zdExpired = p.getZhongdengExpireDate() != null && p.getZhongdengExpireDate().isBefore(today);
+        r3.setDone(hasZd && !zdExpired);
+        r3.setExpireDate(p.getZhongdengExpireDate());
+        if (hasZd) {
+            r3.setDetail("登记号 " + p.getZhongdengRegNo()
+                    + (p.getZhongdengExpireDate() != null ? " · 有效至 " + p.getZhongdengExpireDate() : ""));
+            if (zdExpired) {
+                r3.setWarning("中登网登记已过期，请立即办理展期登记");
+            } else if (p.getZhongdengExpireDate() != null && !p.getZhongdengExpireDate().isAfter(today.plusDays(30))) {
+                r3.setWarning("中登网登记将于 30 天内到期，请提前办理展期");
+            }
+        } else {
+            r3.setDetail("未办理中登网登记");
+            r3.setWarning("未做中登网公示登记存在对抗善意第三人风险");
+        }
+        out.add(r3);
+
+        // ④ 设备财产保险（第一受益人=广州市曜石智能科技有限公司）
+        ProjectDtos.RightsItem r4 = new ProjectDtos.RightsItem();
+        r4.setCode("insurance");
+        r4.setTitle("设备财产保险(第一受益人)");
+        boolean hasIns = p.getInsurancePolicyNo() != null && !p.getInsurancePolicyNo().trim().isEmpty();
+        boolean insExpired = p.getInsuranceExpireDate() != null && p.getInsuranceExpireDate().isBefore(today);
+        boolean beneficiaryOk = p.getInsuranceBeneficiary() != null && p.getInsuranceBeneficiary().contains("曜石");
+        r4.setDone(hasIns && !insExpired);
+        r4.setExpireDate(p.getInsuranceExpireDate());
+        if (hasIns) {
+            String amtText = p.getInsuranceAmount() != null ? " · 保额 ¥" + p.getInsuranceAmount().setScale(2, RoundingMode.HALF_UP) : "";
+            r4.setDetail("保单 " + p.getInsurancePolicyNo() + amtText
+                    + (p.getInsuranceExpireDate() != null ? " · 至 " + p.getInsuranceExpireDate() : ""));
+            if (insExpired) {
+                r4.setWarning("设备财产险已脱保过期，请立即续保");
+            } else if (p.getInsuranceExpireDate() != null && !p.getInsuranceExpireDate().isAfter(today.plusDays(30))) {
+                r4.setWarning("财产保险将于 30 天内到期，请尽快安排续保");
+            } else if (!beneficiaryOk) {
+                r4.setWarning("请核对第一受益人是否为「广州市曜石智能科技有限公司」");
+            }
+        } else {
+            r4.setDetail("未录入设备财产保单");
+            r4.setWarning("建议督促承租人投保并将第一受益人指定为广州市曜石智能科技有限公司");
+        }
+        out.add(r4);
+        return out;
+    }
+
+    private static String trimToNull(String s) {
+        if (s == null) return null;
+        String t = s.trim();
+        return t.isEmpty() ? null : t;
     }
 
     private List<ProjectDtos.StepInfo> buildSteps(Project p, Contract rc, PurchaseContract pc,

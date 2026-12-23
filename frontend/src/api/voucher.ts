@@ -123,6 +123,16 @@ export interface DepreciationRunResult {
   details: string[]
 }
 
+export interface DepreciationBackfillResult {
+  upToPeriod: string
+  periodsProcessed: number
+  totalLinesGenerated: number
+  totalVouchersPosted: number
+  totalDepr: number
+  periodSummaries: string[]
+  details: string[]
+}
+
 // ---- 凭证 ----
 /**
  * 导出凭证 Excel(凭证 / 凭证分录 / 折旧明细 / 营收红线 四张表)。
@@ -159,4 +169,7 @@ export function fetchTaxOverview(year?: number): Promise<TaxComplianceOverview> 
 // ---- 折旧 ----
 export function runDepreciation(bizDate?: string): Promise<DepreciationRunResult> {
   return request.post('/rent/depreciation/run', {}, { params: bizDate ? { bizDate } : {} })
+}
+export function backfillDepreciation(upToPeriod?: string): Promise<DepreciationBackfillResult> {
+  return request.post('/rent/depreciation/backfill', {}, { params: upToPeriod ? { upToPeriod } : {} })
 }

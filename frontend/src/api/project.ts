@@ -2,6 +2,15 @@ import request from '@/utils/request'
 import { saveFile } from '@/api/asset'
 import type { ProjectPanorama } from '@/api/contract'
 
+export interface ProjectRightsItem {
+  code: string
+  title: string
+  done: boolean
+  detail?: string
+  warning?: string
+  expireDate?: string
+}
+
 export interface ProjectStepInfo {
   stepNo: number
   key: string
@@ -42,6 +51,11 @@ export interface ProjectListItem {
   expectedGrossProfit?: number
   paybackProgress?: number
   paybackPeriodNo?: number
+  rightsScore?: number
+  rightsComplete?: boolean
+  missingRights?: string[]
+  zhongdengExpireDate?: string
+  insuranceExpireDate?: string
   steps: ProjectStepInfo[]
 }
 
@@ -87,6 +101,21 @@ export interface ProjectDetail {
   quoteMonthRent?: number
   quoteBuyoutPrice?: number
   remark?: string
+  signedContractVerified?: boolean
+  signedContractDate?: string
+  deliveryNameplateVerified?: boolean
+  zhongdengRegNo?: string
+  zhongdengRegDate?: string
+  zhongdengExpireDate?: string
+  insurancePolicyNo?: string
+  insuranceAmount?: number
+  insuranceBeneficiary?: string
+  insuranceExpireDate?: string
+  rightsScore?: number
+  rightsComplete?: boolean
+  missingRights?: string[]
+  rightsItems?: ProjectRightsItem[]
+  rentContractPendingSign?: boolean
   costVisible: boolean
   steps: ProjectStepInfo[]
   panorama?: ProjectPanorama
@@ -123,6 +152,10 @@ export function deleteProject(id: number): Promise<void> {
 
 export function updateProjectDelivery(id: number, body: Record<string, any>): Promise<ProjectDetail> {
   return request.post(`/rent/projects/${id}/delivery`, body)
+}
+
+export function updateProjectPropertyRights(id: number, body: Record<string, any>): Promise<ProjectDetail> {
+  return request.put(`/rent/projects/${id}/property-rights`, body)
 }
 
 export function createProjectKitAsset(id: number, body?: Record<string, any>): Promise<number> {

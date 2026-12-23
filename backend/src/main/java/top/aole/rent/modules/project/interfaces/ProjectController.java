@@ -74,6 +74,14 @@ public class ProjectController {
         return R.ok(projectService.updateDelivery(id, req));
     }
 
+    @ApiOperation("更新项目物权风控四件套（签章原件/交付铭牌/中登网登记/设备财产险第一受益人 · V140）")
+    @RequireRole(value = {"老板", "财务", "供应链", "业务"}, action = "更新物权风控四件套", targetType = "project")
+    @RequestMapping(value = "/{id}/property-rights", method = {org.springframework.web.bind.annotation.RequestMethod.PUT, org.springframework.web.bind.annotation.RequestMethod.POST})
+    public R<ProjectDtos.Detail> updatePropertyRights(@PathVariable Long id,
+                                                      @RequestBody ProjectDtos.PropertyRightsRequest req) {
+        return R.ok(projectService.updatePropertyRights(id, req));
+    }
+
     @ApiOperation("按「工程套装」一键生成一套货架/阁楼资产台账（含货位数/吨数/库区）")
     @RequireRole(value = {"老板", "财务", "供应链", "业务"}, action = "项目建工程套装", targetType = "project")
     @PostMapping("/{id}/kit-asset")

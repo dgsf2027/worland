@@ -17,6 +17,7 @@ import top.aole.rent.modules.rule.service.RuleConfigService;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -81,8 +82,9 @@ public class DepreciationService {
                 skipped++;
                 continue;
             }
-            // 未投放/在租(无投放事件)不计提
-            if (firstDeployTime(a.getId()) == null) {
+            // 未投放/在租(无投放事件)或投放月份晚于当前计提月，不计提
+            LocalDate deployDate = firstDeployTime(a.getId());
+            if (deployDate == null || YearMonth.from(deployDate).isAfter(YearMonth.from(bizDate))) {
                 skipped++;
                 continue;
             }
@@ -149,6 +151,82 @@ public class DepreciationService {
             log.info("[折旧计提] 期 {} 计提 {} 台 折旧总额 {} · ops凭证 {}", period, generated, totalDepr, vouchers);
         }
         return r;
+    }
+
+    /**
+     * 一键补提历史漏提月度折旧（V140）：
+     * 从全公司可折旧资产的最早投放月份起，按自然月顺序逐月执行幂等直线法折旧计提，直至 {@code upToDate} 所在月份。
+     * 已计提过的月份自动跳过，未投放的月份自动跳过，所有补提行与 ops 折旧凭证在同一事务内落库。
+     */
+    @Transactional
+    public VoucherDtos.DepreciationBackfillResult backfillMonthlyDepreciation(LocalDate upToDate) {
+        LocalDate cutoff = upToDate != null ? upToDate : LocalDate.now();
+        YearMonth endYm = YearMonth.from(cutoff);
+
+        VoucherDtos.DepreciationBackfillResult out = new VoucherDtos.DepreciationBackfillResult();
+        out.setUpToPeriod(endYm.format(YM));
+        List<String> periodSummaries = new ArrayList<>();
+        List<String> allDetails = new ArrayList<>();
+
+        List<Asset> assets = assetMapper.selectList(new LambdaQueryWrapper<Asset>()
+                .in(Asset::getStatus, DEPRECIABLE)
+                .orderByAsc(Asset::getId));
+        YearMonth earliest = null;
+        for (Asset a : assets) {
+            if (a.getPurchasePrice() == null || a.getPurchasePrice().signum() <= 0) {
+                continue;
+            }
+            LocalDate d = firstDeployTime(a.getId());
+            if (d != null) {
+                YearMonth ym = YearMonth.from(d);
+                if (earliest == null || ym.isBefore(earliest)) {
+                    earliest = ym;
+                }
+            }
+        }
+        if (earliest == null || earliest.isAfter(endYm)) {
+            out.setPeriodsProcessed(0);
+            out.setTotalLinesGenerated(0);
+            out.setTotalVouchersPosted(0);
+            out.setTotalDepr(BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP));
+            out.setPeriodSummaries(periodSummaries);
+            out.setDetails(allDetails);
+            return out;
+        }
+
+        int periodsProcessed = 0;
+        int totalLines = 0;
+        int totalVouchers = 0;
+        BigDecimal totalDepr = BigDecimal.ZERO;
+        YearMonth cur = earliest;
+        while (!cur.isAfter(endYm)) {
+            LocalDate bizDate = cur.equals(endYm) ? cutoff : cur.atEndOfMonth();
+            VoucherDtos.DepreciationRunResult r = runMonthlyDepreciation(bizDate);
+            periodsProcessed++;
+            if (r.getLinesGenerated() > 0) {
+                totalLines += r.getLinesGenerated();
+                totalVouchers += r.getVouchersPosted();
+                totalDepr = totalDepr.add(r.getTotalDepr() != null ? r.getTotalDepr() : BigDecimal.ZERO);
+                periodSummaries.add(cur.format(YM) + "：补提 " + r.getLinesGenerated() + " 套 · ¥"
+                        + (r.getTotalDepr() != null ? r.getTotalDepr() : BigDecimal.ZERO));
+                if (r.getDetails() != null) {
+                    for (String line : r.getDetails()) {
+                        allDetails.add("[" + cur.format(YM) + "] " + line);
+                    }
+                }
+            }
+            cur = cur.plusMonths(1);
+        }
+
+        out.setPeriodsProcessed(periodsProcessed);
+        out.setTotalLinesGenerated(totalLines);
+        out.setTotalVouchersPosted(totalVouchers);
+        out.setTotalDepr(totalDepr.setScale(2, RoundingMode.HALF_UP));
+        out.setPeriodSummaries(periodSummaries);
+        out.setDetails(allDetails);
+        log.info("[折旧一键补提] 截至 {} 扫描 {} 个月，补提 {} 行 / {} 张凭证 / 总额 {}",
+                out.getUpToPeriod(), periodsProcessed, totalLines, totalVouchers, out.getTotalDepr());
+        return out;
     }
 
     /** 某设备折旧行(经营口径·按期次)。 */

@@ -337,6 +337,186 @@ public class RentBillService {
         return out;
     }
 
+    /**
+     * 同客户多合同合并打款 FIFO 自动拆单 + 预收未生单期次一键核销（V140）：
+     * <ul>
+     *   <li>按该客户名下所有「生效」合同的未结清收租单（按到期日升序、合同ID升序、期次升序）逐笔 FIFO 冲抵；</li>
+     *   <li>若 {@code includeUnbilledSchedules} 为 true（缺省 true）且尚有余款，自动穿透读取未来未生单的
+     *       {@code rent_schedule}，即时生单并继续核销过账（一步完成连收 N 期/预收核销）；</li>
+     *   <li>全流程单事务原子提交，复用统一 {@code matchCore}（双账收入凭证 + 3%待开票队列 + 满期检查）。</li>
+     * </ul>
+     */
+    @Transactional
+    public BillDtos.CustomerFifoMatchResult customerFifoMatch(BillDtos.CustomerFifoMatchRequest req) {
+        if (req == null || req.getCustomerId() == null) {
+            throw new BizException(400, "请选择承租客户");
+        }
+        if (req.getReceivedAmount() == null || req.getReceivedAmount().signum() <= 0) {
+            throw new BizException(400, "本次实收金额须大于 0");
+        }
+        String serial = req.getBankSerial() == null ? "" : req.getBankSerial().trim();
+        List<Long> proofs = req.getProofFileIds();
+        boolean hasProof = proofs != null && !proofs.isEmpty();
+        if (!hasProof && serial.isEmpty()) {
+            throw new BizException(400, "请上传收款回单图片，或填写银行流水号（二选一）");
+        }
+        return customerFifoMatchCore(req.getCustomerId(), req.getReceivedAmount(), serial, proofs,
+                req.getIncludeUnbilledSchedules() == null || req.getIncludeUnbilledSchedules(),
+                req.getRemark());
+    }
+
+    /** 银行流水自动核销：同客户多合同合并打款 / 预收 FIFO 拆单入口（V140）。 */
+    @Transactional
+    public BillDtos.CustomerFifoMatchResult matchCustomerFifoFromBankStatement(Long customerId, BigDecimal amount,
+                                                                               String bankSerial, String remark) {
+        return customerFifoMatchCore(customerId, amount,
+                bankSerial == null ? "" : bankSerial.trim(), null, true,
+                remark == null ? "银行流水FIFO合并拆单核销" : remark);
+    }
+
+    private BillDtos.CustomerFifoMatchResult customerFifoMatchCore(Long customerId, BigDecimal receivedAmount,
+                                                                   String serial, List<Long> proofs,
+                                                                   boolean includeUnbilled, String remark) {
+        Customer cust = customerMapper.selectById(customerId);
+        if (cust == null || Integer.valueOf(1).equals(cust.getIsDeleted())) {
+            throw new BizException(404, "客户不存在: id=" + customerId);
+        }
+        List<Contract> contracts = contractMapper.selectList(new LambdaQueryWrapper<Contract>()
+                .eq(Contract::getCustomerId, customerId)
+                .eq(Contract::getStatus, "生效")
+                .eq(Contract::getIsDeleted, 0)
+                .orderByAsc(Contract::getId));
+        if (contracts.isEmpty()) {
+            throw new BizException(400, "客户「" + cust.getName() + "」当前无生效租赁合同");
+        }
+        java.util.Map<Long, Contract> ctMap = new java.util.HashMap<>();
+        List<Long> ctIds = new ArrayList<>();
+        for (Contract c : contracts) {
+            ctMap.put(c.getId(), c);
+            ctIds.add(c.getId());
+        }
+
+        BigDecimal totalReceived = receivedAmount.setScale(2, java.math.RoundingMode.HALF_UP);
+        BigDecimal left = totalReceived;
+        List<BillDtos.CustomerFifoAllocationItem> allocations = new ArrayList<>();
+        List<Long> touchedBillIds = new ArrayList<>();
+        int autoGenCount = 0;
+
+        String baseRemark = (remark == null || remark.trim().isEmpty() ? "客户合并打款FIFO核销" : remark.trim())
+                + (serial != null && !serial.isEmpty() ? " [流水:" + serial + "]" : "");
+
+        // 1. 先按到期日升序核销已出账的未结清正常收租单
+        List<RentBill> openBills = rentBillMapper.selectList(new LambdaQueryWrapper<RentBill>()
+                .in(RentBill::getContractId, ctIds)
+                .eq(RentBill::getBillKind, "正常")
+                .in(RentBill::getStatus, "逾期", "待收", "部分已收")
+                .eq(RentBill::getIsDeleted, 0));
+        openBills.sort(java.util.Comparator
+                .comparing((RentBill b) -> b.getDueDate() == null ? LocalDate.MAX : b.getDueDate())
+                .thenComparing(b -> b.getContractId() == null ? Long.MAX_VALUE : b.getContractId())
+                .thenComparing(b -> b.getPeriodNo() == null ? Integer.MAX_VALUE : b.getPeriodNo()));
+
+        for (RentBill b : openBills) {
+            if (left.signum() <= 0) break;
+            BigDecimal already = b.getReceivedAmount() != null ? b.getReceivedAmount() : BigDecimal.ZERO;
+            BigDecimal rem = b.getAmount().subtract(already).setScale(2, java.math.RoundingMode.HALF_UP);
+            if (rem.signum() <= 0) continue;
+            BigDecimal alloc = left.min(rem);
+            BillDtos.MatchRequest mr = new BillDtos.MatchRequest();
+            mr.setReceivedAmount(alloc);
+            mr.setRemark(baseRemark);
+            BillDtos.BillItem item = matchCore(b.getId(), mr);
+            touchedBillIds.add(b.getId());
+            allocations.add(toFifoAlloc(item, alloc, false));
+            left = left.subtract(alloc).setScale(2, java.math.RoundingMode.HALF_UP);
+        }
+
+        // 2. 若仍有余款且允许预收，穿透读取未生单的租金计划行，自动生单并继续 FIFO 核销
+        if (left.signum() > 0 && includeUnbilled) {
+            List<RentSchedule> schedules = rentScheduleMapper.selectList(new LambdaQueryWrapper<RentSchedule>()
+                    .in(RentSchedule::getContractId, ctIds)
+                    .ne(RentSchedule::getPlanStatus, "已生成单")
+                    .isNull(RentSchedule::getRentBillId));
+            schedules.sort(java.util.Comparator
+                    .comparing((RentSchedule s) -> s.getDueDate() == null ? LocalDate.MAX : s.getDueDate())
+                    .thenComparing(s -> s.getContractId() == null ? Long.MAX_VALUE : s.getContractId())
+                    .thenComparing(s -> s.getPeriodNo() == null ? Integer.MAX_VALUE : s.getPeriodNo()));
+
+            for (RentSchedule s : schedules) {
+                if (left.signum() <= 0) break;
+                if (s.getAmount() == null || s.getAmount().signum() <= 0) continue;
+                Contract c = ctMap.get(s.getContractId());
+                if (c == null) continue;
+
+                RentBill bill = new RentBill();
+                bill.setBillNo(genBillNo(c, s.getPeriodNo()));
+                bill.setContractId(s.getContractId());
+                bill.setPeriodNo(s.getPeriodNo());
+                bill.setDueDate(s.getDueDate());
+                bill.setAmount(s.getAmount().setScale(2, java.math.RoundingMode.HALF_UP));
+                bill.setReceivedAmount(BigDecimal.ZERO);
+                bill.setStatus("待收");
+                bill.setBillKind("正常");
+                bill.setOperatorId(currentUserId());
+                bill.setRemark("预收/合并打款FIFO自动生单");
+                rentBillMapper.insert(bill);
+
+                s.setPlanStatus("已生成单");
+                s.setRentBillId(bill.getId());
+                rentScheduleMapper.updateById(s);
+                autoGenCount++;
+
+                BigDecimal alloc = left.min(bill.getAmount());
+                BillDtos.MatchRequest mr = new BillDtos.MatchRequest();
+                mr.setReceivedAmount(alloc);
+                mr.setRemark(baseRemark + " (预收生单)");
+                BillDtos.BillItem item = matchCore(bill.getId(), mr);
+                touchedBillIds.add(bill.getId());
+                allocations.add(toFifoAlloc(item, alloc, true));
+                left = left.subtract(alloc).setScale(2, java.math.RoundingMode.HALF_UP);
+            }
+        }
+
+        if (allocations.isEmpty()) {
+            throw new BizException(400, "客户「" + cust.getName() + "」当前无可核销的待收租金单"
+                    + (includeUnbilled ? "或未生单期次" : "（可勾选「穿透预收未生单期次」）"));
+        }
+
+        if (proofs != null && !proofs.isEmpty() && !touchedBillIds.isEmpty()) {
+            payProofService.bind(PayProofService.RENT_BILL, touchedBillIds, "合并FIFO核销", proofs);
+        }
+
+        BigDecimal totalAllocated = totalReceived.subtract(left).setScale(2, java.math.RoundingMode.HALF_UP);
+        auditLogService.record("客户合并打款FIFO核销", "customer", customerId, AuditLogService.EXECUTED,
+                cust.getName() + " 实收 " + totalReceived + "，自动拆单核销 " + allocations.size()
+                        + " 笔（其中预收自动生单 " + autoGenCount + " 笔），余款 " + left);
+
+        BillDtos.CustomerFifoMatchResult res = new BillDtos.CustomerFifoMatchResult();
+        res.setCustomerId(customerId);
+        res.setCustomerName(cust.getName());
+        res.setTotalReceived(totalReceived);
+        res.setTotalAllocated(totalAllocated);
+        res.setRemainingUnallocated(left);
+        res.setMatchedBillCount(allocations.size());
+        res.setAutoGeneratedBillCount(autoGenCount);
+        res.setAllocations(allocations);
+        return res;
+    }
+
+    private BillDtos.CustomerFifoAllocationItem toFifoAlloc(BillDtos.BillItem item, BigDecimal alloc, boolean autoGen) {
+        BillDtos.CustomerFifoAllocationItem a = new BillDtos.CustomerFifoAllocationItem();
+        a.setBillId(item.getId());
+        a.setBillNo(item.getBillNo());
+        a.setContractId(item.getContractId());
+        a.setContractNo(item.getContractNo());
+        a.setPeriodNo(item.getPeriodNo());
+        a.setDueDate(item.getDueDate());
+        a.setAllocatedAmount(alloc);
+        a.setStatusAfter(item.getStatus());
+        a.setAutoGeneratedBill(autoGen);
+        return a;
+    }
+
     // ============ M2-03 红冲(P0-F:原子 + 幂等 + 锁账守卫) ============
 
     /**

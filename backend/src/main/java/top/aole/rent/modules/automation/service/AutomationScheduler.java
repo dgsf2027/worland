@@ -41,6 +41,11 @@ public class AutomationScheduler {
         engine.runRule("cash_waterline_alert", "CRON", false);
     }
 
+    @Scheduled(cron = "0 28 8 * * ?")
+    public void dailyPropertyRightsAndInsuranceScan() {
+        engine.runRule("property_rights_and_insurance_scan", "CRON", false);
+    }
+
     @Scheduled(cron = "0 30 8 * * ?")
     public void dailyBossMorningBrief() {
         engine.runRule("boss_morning_brief", "CRON", false);

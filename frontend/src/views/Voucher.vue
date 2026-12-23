@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   fetchVouchers, fetchVoucherDetail, reverseVoucher, backfillRentIncome,
-  fetchTaxThreshold, fetchTaxOverview, runDepreciation, exportVouchers,
+  fetchTaxThreshold, fetchTaxOverview, runDepreciation, backfillDepreciation, exportVouchers,
   type VoucherItem, type VoucherDetail, type TaxThreshold, type TaxComplianceOverview,
 } from '@/api/voucher'
 
@@ -128,10 +128,36 @@ async function doBackfill() {
   await Promise.all([loadVouchers(), loadTaxCards()])
 }
 async function doDepreciation() {
-  await ElMessageBox.confirm('触发本月租赁设备折旧计提（仅记经营账 ops，按 60 期残值 1 元递减账面净值）？', '月度折旧计提', { type: 'warning' })
+  await ElMessageBox.confirm('触发本月租赁设备折旧计提（仅记经营账 ops，按品类中长期直线法递减账面净值）？', '月度折旧计提', { type: 'warning' })
   const r = await runDepreciation()
   ElMessage.success(`账期 ${r.period} · 计提 ${r.linesGenerated} 套 · 折旧总额 ${money(r.totalDepr)} · 凭证 ${r.vouchersPosted} 张`)
   await Promise.all([loadVouchers(), loadTaxCards()])
+}
+const deprBackfilling = ref(false)
+async function doBackfillDepreciation() {
+  await ElMessageBox.confirm(
+    '从所有在租/已投放资产的最早投放月份起，自动扫描并逐月补提截至本月所有历史漏提的直线折旧（仅记经营账 ops，已计提月份自动跳过，绝不重复）。确认执行？',
+    '一键补提历史漏提折旧',
+    { type: 'warning', confirmButtonText: '立即补提' },
+  )
+  deprBackfilling.value = true
+  try {
+    const r = await backfillDepreciation()
+    if (r.totalLinesGenerated === 0) {
+      ElMessage.info(`已核查至 ${r.upToPeriod}（共 ${r.periodsProcessed} 个月），所有在役资产均已足额计提折旧，无需补提`)
+    } else {
+      const lines = (r.details || []).slice(0, 12).map((d) => '· ' + d).join('<br/>')
+      await ElMessageBox.alert(
+        `<div><b>截至 ${r.upToPeriod} 累计补提 ${r.totalLinesGenerated} 期 · 折旧总额 ${money(r.totalDepr)} · 经营账凭证 ${r.totalVouchersPosted} 张</b></div>`
+          + (lines ? `<div style="margin-top:8px;font-size:12px;line-height:1.7">${lines}</div>` : ''),
+        '历史漏提折旧补提完成',
+        { dangerouslyUseHTMLString: true },
+      )
+    }
+    await Promise.all([loadVouchers(), loadTaxCards()])
+  } finally {
+    deprBackfilling.value = false
+  }
 }
 
 onMounted(() => { loadTaxCards(); loadVouchers() })
@@ -240,7 +266,8 @@ onMounted(() => { loadTaxCards(); loadVouchers() })
       </el-select>
       <el-button size="small" @click="loadVouchers">查询</el-button>
       <el-button size="small" type="primary" plain @click="doBackfill">📥 补全收入凭证</el-button>
-      <el-button size="small" type="warning" plain @click="doDepreciation">📉 月度折旧计提</el-button>
+      <el-button size="small" type="warning" plain @click="doDepreciation">📉 本月折旧计提</el-button>
+      <el-button size="small" type="warning" :loading="deprBackfilling" @click="doBackfillDepreciation">⚙️ 一键补提历史折旧</el-button>
       <el-button size="small" :loading="exporting" @click="onExport">⬇ 导出 Excel</el-button>
       <span class="total">共 {{ total }} 张凭证</span>
     </div>

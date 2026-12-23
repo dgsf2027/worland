@@ -58,6 +58,23 @@ public class Project {
     private BigDecimal quoteBuyoutPrice;
 
     private String remark;
+
+    // ---- 物权风控四件套（V140） ----
+    /** ① 正式签章《设备租赁合同》原件已归档(1=是,0=否) */
+    private Integer signedContractVerified;
+    private LocalDate signedContractDate;
+    /** ② 《设备交付验收合格确认书》+ 现场铭牌实拍已归档(1=是,0=否) */
+    private Integer deliveryNameplateVerified;
+    /** ③ 中登网动产融资统一登记 */
+    private String zhongdengRegNo;
+    private LocalDate zhongdengRegDate;
+    private LocalDate zhongdengExpireDate;
+    /** ④ 设备财产保险（第一受益人=广州市曜石智能科技有限公司） */
+    private String insurancePolicyNo;
+    private BigDecimal insuranceAmount;
+    private String insuranceBeneficiary;
+    private LocalDate insuranceExpireDate;
+
     private Long ownerUserId;
     private String createByName;
     private LocalDateTime createTime;

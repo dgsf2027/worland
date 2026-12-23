@@ -124,6 +124,22 @@ public class VoucherController {
         return R.ok(depreciationScheduler.runDepreciationCron());
     }
 
+    @ApiOperation("一键补提历史漏提月度折旧（从资产最早投放月逐月幂等补齐至指定月份，缺省=本月 · V140）")
+    @RequireRole(value = {"财务", "老板"}, action = "月度折旧一键补提", targetType = "depreciation")
+    @PostMapping("/depreciation/backfill")
+    public R<VoucherDtos.DepreciationBackfillResult> backfillDepreciation(
+            @RequestParam(required = false) String upToPeriod) {
+        java.time.LocalDate cutoff;
+        if (upToPeriod != null && !upToPeriod.trim().isEmpty()) {
+            java.time.YearMonth ym = java.time.YearMonth.parse(upToPeriod.trim());
+            java.time.YearMonth nowYm = java.time.YearMonth.now();
+            cutoff = ym.equals(nowYm) ? java.time.LocalDate.now() : ym.atEndOfMonth();
+        } else {
+            cutoff = java.time.LocalDate.now();
+        }
+        return R.ok(depreciationService.backfillMonthlyDepreciation(cutoff));
+    }
+
     private ResponseEntity<ByteArrayResource> xlsx(byte[] data, String fileName) {
         ContentDisposition cd = ContentDisposition.attachment().filename(fileName, StandardCharsets.UTF_8).build();
         return ResponseEntity.ok()

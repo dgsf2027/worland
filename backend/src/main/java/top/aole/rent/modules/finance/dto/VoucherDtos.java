@@ -97,6 +97,18 @@ public class VoucherDtos {
         private List<String> details;
     }
 
+    /** 月度折旧历史漏提一键补提结果（V140） */
+    @Data
+    public static class DepreciationBackfillResult {
+        private String upToPeriod;          // 补提截止月份 YYYY-MM
+        private int periodsProcessed;       // 扫描月份数
+        private int totalLinesGenerated;    // 累计补提折旧行数
+        private int totalVouchersPosted;    // 累计补出 ops 凭证数
+        private BigDecimal totalDepr;       // 累计补提折旧总额
+        private List<String> periodSummaries;
+        private List<String> details;
+    }
+
     @Data
     public static class DepreciationLineItem {
         private Long id;

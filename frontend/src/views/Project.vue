@@ -14,6 +14,7 @@ import {
   syncProjectsFromContracts,
   updateProject,
   updateProjectDelivery,
+  updateProjectPropertyRights,
   uploadBizFile,
   type ProjectDetail,
   type ProjectFileItem,
@@ -22,14 +23,30 @@ import {
 import { fetchCustomerPool, type CustomerPoolItem } from '@/api/customer'
 import { fetchSupplierPool, type SupplierPoolItem } from '@/api/supplier'
 import { fetchContracts, type ContractListItem } from '@/api/contract'
-import { fetchPurchaseContracts, type PcContract } from '@/api/purchaseContract'
+import {
+  addPcInvoice,
+  fetchPurchaseContract,
+  fetchPurchaseContracts,
+  payPurchaseContract,
+  type PcContract,
+  type PcDetail,
+} from '@/api/purchaseContract'
+import {
+  customerFifoMatch,
+  fetchBills,
+  issueBillInvoice,
+  matchBill,
+  type BillItem,
+} from '@/api/rent'
 import { fetchAssets, type AssetListItem } from '@/api/asset'
 import { sessionRole } from '@/utils/session'
 import QuickPurchaseContractDialog, { type QuickPcSeed } from '@/components/QuickPurchaseContractDialog.vue'
+import ProofUploader from '@/components/payproof/ProofUploader.vue'
 
 const router = useRouter()
 const isLp = computed(() => (sessionRole.value || '').toUpperCase() === 'LP')
 const canWrite = computed(() => ['老板', '财务', '供应链', '销售'].includes(sessionRole.value || ''))
+const canFinance = computed(() => ['老板', '财务'].includes(sessionRole.value || ''))
 
 const STAGES = ['全部', '报价测算', '合同落定', '排产发货', '安装验收', '收租履约', '质保维保', '留购结项']
 const stageFilter = ref('全部')
@@ -235,6 +252,345 @@ const detail = ref<ProjectDetail | null>(null)
 const deliveryFiles = ref<ProjectFileItem[]>([])
 const fileUploading = ref(false)
 
+// ---- V140: 抽屉内「一页办结」关联单据（收租单 + 采购合同节点） ----
+const projectBills = ref<BillItem[]>([])
+const projectPcDetail = ref<PcDetail | null>(null)
+const unpaidProjectBills = computed(() =>
+  projectBills.value.filter((b) => b.billKind === '正常' && ['待收', '部分已收', '逾期'].includes(b.status)),
+)
+const pendingInvoiceBills = computed(() =>
+  projectBills.value.filter(
+    (b) => b.billKind === '正常' && ['已核销', '部分已收'].includes(b.status) && b.invoiceStatus !== '已开票',
+  ),
+)
+const unpaidPcTerms = computed(() => (projectPcDetail.value?.terms || []).filter((t) => (t.unpaid ?? 0) > 0))
+
+// ---- V140: 物权风控四件套弹窗 ----
+const rightsDlg = ref(false)
+const rightsSaving = ref(false)
+const rightsForm = reactive<Record<string, any>>({
+  signedContractVerified: false,
+  signedContractDate: '',
+  deliveryNameplateVerified: false,
+  zhongdengRegNo: '',
+  zhongdengRegDate: '',
+  zhongdengExpireDate: '',
+  insurancePolicyNo: '',
+  insuranceAmount: undefined as number | undefined,
+  insuranceBeneficiary: '广州市曜石智能科技有限公司',
+  insuranceExpireDate: '',
+  clearPendingSign: false,
+})
+function openRightsDlg(d: ProjectDetail) {
+  Object.assign(rightsForm, {
+    signedContractVerified: !!d.signedContractVerified,
+    signedContractDate: d.signedContractDate || '',
+    deliveryNameplateVerified: !!d.deliveryNameplateVerified,
+    zhongdengRegNo: d.zhongdengRegNo || '',
+    zhongdengRegDate: d.zhongdengRegDate || '',
+    zhongdengExpireDate: d.zhongdengExpireDate || '',
+    insurancePolicyNo: d.insurancePolicyNo || '',
+    insuranceAmount: d.insuranceAmount ?? d.quotePrincipal ?? undefined,
+    insuranceBeneficiary: d.insuranceBeneficiary || '广州市曜石智能科技有限公司',
+    insuranceExpireDate: d.insuranceExpireDate || '',
+    clearPendingSign: false,
+  })
+  rightsDlg.value = true
+}
+async function submitPropertyRights() {
+  if (!detail.value) return
+  rightsSaving.value = true
+  try {
+    const payload = {
+      signedContractVerified: !!rightsForm.signedContractVerified,
+      signedContractDate: rightsForm.signedContractDate || null,
+      deliveryNameplateVerified: !!rightsForm.deliveryNameplateVerified,
+      zhongdengRegNo: rightsForm.zhongdengRegNo?.trim() || null,
+      zhongdengRegDate: rightsForm.zhongdengRegDate || null,
+      zhongdengExpireDate: rightsForm.zhongdengExpireDate || null,
+      insurancePolicyNo: rightsForm.insurancePolicyNo?.trim() || null,
+      insuranceAmount: rightsForm.insuranceAmount ?? null,
+      insuranceBeneficiary: rightsForm.insuranceBeneficiary?.trim() || null,
+      insuranceExpireDate: rightsForm.insuranceExpireDate || null,
+      clearPendingSign: !!rightsForm.clearPendingSign,
+    }
+    detail.value = await updateProjectPropertyRights(detail.value.id, payload)
+    ElMessage.success(`物权风控四件套已保存（当前完备度 ${detail.value.rightsScore ?? 0}/4）`)
+    rightsDlg.value = false
+    await loadList()
+  } finally {
+    rightsSaving.value = false
+  }
+}
+
+// ---- V140: 抽屉内一页办结 5 项快捷操作 ----
+const quickRentDlg = ref(false)
+const quickRentSaving = ref(false)
+const quickRentForm = reactive({
+  billId: undefined as number | undefined,
+  receivedAmount: 0,
+  bankSerial: '',
+  proofFileIds: [] as number[],
+  invoiceNo: '',
+  invoiceDate: new Date().toISOString().slice(0, 10),
+})
+function openQuickRentMatch(bill?: BillItem) {
+  const target = bill || unpaidProjectBills.value[0]
+  if (!target) {
+    ElMessage.info('当前项目暂无待收/未核销收租单，可使用「合并/预收多期 FIFO」预收后续期次')
+    return
+  }
+  const rem = Math.max(0.01, Math.round((Number(target.amount || 0) - Number(target.receivedAmount || 0)) * 100) / 100)
+  Object.assign(quickRentForm, {
+    billId: target.id,
+    receivedAmount: rem,
+    bankSerial: '',
+    proofFileIds: [],
+    invoiceNo: '',
+    invoiceDate: new Date().toISOString().slice(0, 10),
+  })
+  quickRentDlg.value = true
+}
+function onQuickRentBillChange(id: number) {
+  const b = unpaidProjectBills.value.find((x) => x.id === id)
+  if (b) {
+    quickRentForm.receivedAmount = Math.max(0.01, Math.round((Number(b.amount || 0) - Number(b.receivedAmount || 0)) * 100) / 100)
+  }
+}
+async function submitQuickRentMatch() {
+  if (!quickRentForm.billId) return
+  if (!quickRentForm.bankSerial.trim() && !quickRentForm.proofFileIds.length) {
+    ElMessage.warning('请填写银行流水号或上传收款回单图片（二选一）')
+    return
+  }
+  quickRentSaving.value = true
+  try {
+    const payload: Record<string, any> = {
+      receivedAmount: quickRentForm.receivedAmount,
+      bankSerial: quickRentForm.bankSerial.trim() || undefined,
+      proofFileIds: quickRentForm.proofFileIds.length ? quickRentForm.proofFileIds : undefined,
+    }
+    if (quickRentForm.invoiceNo.trim()) {
+      payload.invoiceNo = quickRentForm.invoiceNo.trim()
+      payload.invoiceDate = quickRentForm.invoiceDate || undefined
+    }
+    await matchBill(quickRentForm.billId, payload)
+    ElMessage.success(quickRentForm.invoiceNo.trim() ? '已核销收租、过账凭证并登记 3% 销项专票' : '已核销收租并自动生成双账凭证')
+    quickRentDlg.value = false
+    if (detail.value) await Promise.all([openDetail(detail.value.id), loadList()])
+  } finally {
+    quickRentSaving.value = false
+  }
+}
+
+const quickFifoDlg = ref(false)
+const quickFifoSaving = ref(false)
+const quickFifoForm = reactive({
+  receivedAmount: 0,
+  bankSerial: '',
+  proofFileIds: [] as number[],
+  includeUnbilledSchedules: true,
+  remark: '',
+})
+function openQuickFifo() {
+  if (!detail.value?.customerId) {
+    ElMessage.warning('该项目尚未绑定承租客户')
+    return
+  }
+  const sum = unpaidProjectBills.value.reduce((s, b) => s + Math.max(0, Number(b.amount || 0) - Number(b.receivedAmount || 0)), 0)
+  Object.assign(quickFifoForm, {
+    receivedAmount: sum > 0 ? Math.round(sum * 100) / 100 : Number(detail.value.quoteMonthRent || 0),
+    bankSerial: '',
+    proofFileIds: [],
+    includeUnbilledSchedules: true,
+    remark: '',
+  })
+  quickFifoDlg.value = true
+}
+async function submitQuickFifo() {
+  if (!detail.value?.customerId || quickFifoForm.receivedAmount <= 0) return
+  if (!quickFifoForm.bankSerial.trim() && !quickFifoForm.proofFileIds.length) {
+    ElMessage.warning('请填写银行流水号或上传收款回单图片（二选一）')
+    return
+  }
+  quickFifoSaving.value = true
+  try {
+    const res = await customerFifoMatch({
+      customerId: detail.value.customerId,
+      receivedAmount: quickFifoForm.receivedAmount,
+      bankSerial: quickFifoForm.bankSerial.trim() || undefined,
+      proofFileIds: quickFifoForm.proofFileIds.length ? quickFifoForm.proofFileIds : undefined,
+      includeUnbilledSchedules: quickFifoForm.includeUnbilledSchedules,
+      remark: quickFifoForm.remark.trim() || undefined,
+    })
+    ElMessage.success(`FIFO 合并/预收核销完成：拆单 ${res.matchedBillCount} 笔（预收生单 ${res.autoGeneratedBillCount} 笔）`)
+    quickFifoDlg.value = false
+    await Promise.all([openDetail(detail.value.id), loadList()])
+  } finally {
+    quickFifoSaving.value = false
+  }
+}
+
+const quickSalesInvDlg = ref(false)
+const quickSalesInvSaving = ref(false)
+const quickSalesInvForm = reactive({
+  billId: undefined as number | undefined,
+  invoiceNo: '',
+  invoiceDate: new Date().toISOString().slice(0, 10),
+  invoiceAmount: 0,
+  invoiceTaxPct: 3,
+})
+function openQuickSalesInvoice(bill?: BillItem) {
+  const target = bill || pendingInvoiceBills.value[0]
+  if (!target) {
+    ElMessage.info('当前项目暂无待开 3% 销项票的已收账单')
+    return
+  }
+  Object.assign(quickSalesInvForm, {
+    billId: target.id,
+    invoiceNo: target.invoiceNo || '',
+    invoiceDate: new Date().toISOString().slice(0, 10),
+    invoiceAmount: Number(target.receivedAmount ?? target.amount ?? 0),
+    invoiceTaxPct: target.invoiceTaxRate != null ? Math.round(target.invoiceTaxRate * 10000) / 100 : 3,
+  })
+  quickSalesInvDlg.value = true
+}
+function onQuickSalesInvBillChange(id: number) {
+  const b = pendingInvoiceBills.value.find((x) => x.id === id)
+  if (b) quickSalesInvForm.invoiceAmount = Number(b.receivedAmount ?? b.amount ?? 0)
+}
+async function submitQuickSalesInvoice() {
+  if (!quickSalesInvForm.billId || !quickSalesInvForm.invoiceNo.trim()) {
+    ElMessage.warning('请选择收租单并填写销项发票号码')
+    return
+  }
+  quickSalesInvSaving.value = true
+  try {
+    await issueBillInvoice(quickSalesInvForm.billId, {
+      invoiceNo: quickSalesInvForm.invoiceNo.trim(),
+      invoiceDate: quickSalesInvForm.invoiceDate || undefined,
+      invoiceAmount: quickSalesInvForm.invoiceAmount,
+      invoiceTaxRate: Math.round(quickSalesInvForm.invoiceTaxPct * 10000) / 1000000,
+    })
+    ElMessage.success('3% 销项发票已登记')
+    quickSalesInvDlg.value = false
+    if (detail.value) await Promise.all([openDetail(detail.value.id), loadList()])
+  } finally {
+    quickSalesInvSaving.value = false
+  }
+}
+
+const quickPcPayDlg = ref(false)
+const quickPcPaySaving = ref(false)
+const quickPcPayForm = reactive({
+  termId: undefined as number | undefined,
+  amount: 0,
+  paidDate: new Date().toISOString().slice(0, 10),
+  bankSerial: '',
+  proofFileIds: [] as number[],
+  remark: '',
+})
+function openQuickPcPay() {
+  if (!detail.value?.purchaseContractId || !projectPcDetail.value) {
+    ElMessage.warning('该项目尚未绑定采购合同')
+    return
+  }
+  const t = unpaidPcTerms.value[0]
+  Object.assign(quickPcPayForm, {
+    termId: t?.id,
+    amount: t ? Number(t.unpaid) : Number(projectPcDetail.value.contract.summary.unpaid || 0),
+    paidDate: new Date().toISOString().slice(0, 10),
+    bankSerial: '',
+    proofFileIds: [],
+    remark: '',
+  })
+  quickPcPayDlg.value = true
+}
+function onQuickPcTermChange(id?: number) {
+  const t = unpaidPcTerms.value.find((x) => x.id === id)
+  if (t) quickPcPayForm.amount = Number(t.unpaid)
+}
+async function submitQuickPcPay() {
+  if (!detail.value?.purchaseContractId || quickPcPayForm.amount <= 0) return
+  if (!quickPcPayForm.bankSerial.trim() && !quickPcPayForm.proofFileIds.length) {
+    ElMessage.warning('请填写银行流水号或上传付款回单图片（二选一）')
+    return
+  }
+  quickPcPaySaving.value = true
+  try {
+    const body: Record<string, any> = {
+      amount: quickPcPayForm.amount,
+      paidDate: quickPcPayForm.paidDate,
+      bankSerial: quickPcPayForm.bankSerial.trim() || undefined,
+      proofFileIds: quickPcPayForm.proofFileIds.length ? quickPcPayForm.proofFileIds : undefined,
+      remark: quickPcPayForm.remark.trim() || undefined,
+    }
+    if (quickPcPayForm.termId) {
+      body.allocs = [{ termId: quickPcPayForm.termId, amount: quickPcPayForm.amount }]
+    }
+    await payPurchaseContract(detail.value.purchaseContractId, body)
+    ElMessage.success('采购付款已登记并自动过账双账凭证')
+    quickPcPayDlg.value = false
+    await Promise.all([openDetail(detail.value.id), loadList()])
+  } finally {
+    quickPcPaySaving.value = false
+  }
+}
+
+const quickPcInvDlg = ref(false)
+const quickPcInvSaving = ref(false)
+const quickPcInvForm = reactive({
+  invoiceNo: '',
+  invoiceType: '专票',
+  issueDate: new Date().toISOString().slice(0, 10),
+  totalAmount: 0,
+  taxRatePct: 13,
+  remark: '',
+})
+function openQuickPcInvoice() {
+  if (!detail.value?.purchaseContractId || !projectPcDetail.value) {
+    ElMessage.warning('该项目尚未绑定采购合同')
+    return
+  }
+  Object.assign(quickPcInvForm, {
+    invoiceNo: '',
+    invoiceType: '专票',
+    issueDate: new Date().toISOString().slice(0, 10),
+    totalAmount: Number(projectPcDetail.value.contract.summary.uninvoiced || projectPcDetail.value.contract.totalAmount || 0),
+    taxRatePct: Math.round((projectPcDetail.value.contract.taxRate ?? 0.13) * 10000) / 100,
+    remark: '',
+  })
+  quickPcInvDlg.value = true
+}
+async function submitQuickPcInvoice() {
+  if (!detail.value?.purchaseContractId || !quickPcInvForm.invoiceNo.trim() || quickPcInvForm.totalAmount <= 0) {
+    ElMessage.warning('请填写进项发票号和含税总额')
+    return
+  }
+  quickPcInvSaving.value = true
+  try {
+    const rate = Math.round(quickPcInvForm.taxRatePct * 10000) / 1000000
+    const amountExTax = Math.round((quickPcInvForm.totalAmount / (1 + rate)) * 100) / 100
+    const taxAmount = Math.round((quickPcInvForm.totalAmount - amountExTax) * 100) / 100
+    await addPcInvoice(detail.value.purchaseContractId, {
+      invoiceNo: quickPcInvForm.invoiceNo.trim(),
+      invoiceType: quickPcInvForm.invoiceType,
+      issueDate: quickPcInvForm.issueDate,
+      sellerName: projectPcDetail.value?.contract.supplierName,
+      amountExTax,
+      taxAmount,
+      totalAmount: quickPcInvForm.totalAmount,
+      taxRate: rate,
+      remark: quickPcInvForm.remark.trim() || undefined,
+    })
+    ElMessage.success('13% 采购进项发票已登记')
+    quickPcInvDlg.value = false
+    await Promise.all([openDetail(detail.value.id), loadList()])
+  } finally {
+    quickPcInvSaving.value = false
+  }
+}
+
 const deliveryForm = reactive<Record<string, any>>({
   productionStartDate: '',
   shippedDate: '',
@@ -271,11 +627,20 @@ function fillDeliveryForm(d: ProjectDetail) {
 async function openDetail(id: number) {
   drawerVisible.value = true
   detailLoading.value = true
+  projectBills.value = []
+  projectPcDetail.value = null
   try {
     const d = await fetchProjectDetail(id)
     detail.value = d
     fillDeliveryForm(d)
-    deliveryFiles.value = await fetchBizFiles('project_delivery', id).catch(() => [])
+    const [filesRes, billsRes, pcRes] = await Promise.allSettled([
+      fetchBizFiles('project_delivery', id),
+      d.rentContractId ? fetchBills({ contractId: d.rentContractId, page: 1, size: 100 }) : Promise.resolve({ records: [] as BillItem[] }),
+      d.purchaseContractId && !isLp.value ? fetchPurchaseContract(d.purchaseContractId) : Promise.resolve(null),
+    ])
+    deliveryFiles.value = filesRes.status === 'fulfilled' ? filesRes.value : []
+    projectBills.value = billsRes.status === 'fulfilled' ? (billsRes.value.records || []) : []
+    projectPcDetail.value = pcRes.status === 'fulfilled' ? pcRes.value : null
   } finally {
     detailLoading.value = false
   }
@@ -432,6 +797,23 @@ onMounted(async () => {
         <template #default="{ row }">
           <el-tag :type="stageTagType(row.stage)" size="small">{{ row.stage }}</el-tag>
           <div class="sub-line">第 {{ row.currentStepNo }} / 7 步</div>
+        </template>
+      </el-table-column>
+      <el-table-column label="物权四件套" width="120" align="center">
+        <template #default="{ row }">
+          <el-tooltip
+            :content="row.rightsComplete ? '物权四件套全部齐备 ✓' : `待补：${(row.missingRights || []).join('、') || '签章/铭牌/中登/保险'}`"
+            placement="top"
+          >
+            <el-tag
+              :type="(row.rightsScore ?? 0) >= 4 ? 'success' : (row.rightsScore ?? 0) >= 2 ? 'warning' : 'danger'"
+              size="small"
+              effect="plain"
+            >
+              🛡️ {{ row.rightsScore ?? 0 }} / 4
+            </el-tag>
+          </el-tooltip>
+          <div v-if="row.insuranceExpireDate" class="sub-line">险至 {{ row.insuranceExpireDate }}</div>
         </template>
       </el-table-column>
       <el-table-column label="承租客户 / 供应商" min-width="180">
@@ -651,6 +1033,103 @@ onMounted(async () => {
           </el-steps>
         </el-card>
 
+        <!-- V140: 物权风控四件套进度卡（0/4 -> 4/4） -->
+        <el-card shadow="never" class="sec-card">
+          <template #header>
+            <div style="display: flex; justify-content: space-between; align-items: center">
+              <div>
+                <b>🛡️ 物权风控四件套（融资租赁核心资产保障）</b>
+                <el-tag
+                  :type="(detail.rightsScore ?? 0) >= 4 ? 'success' : (detail.rightsScore ?? 0) >= 2 ? 'warning' : 'danger'"
+                  size="small"
+                  style="margin-left: 8px"
+                >
+                  已完成 {{ detail.rightsScore ?? 0 }} / 4
+                </el-tag>
+                <el-tag v-if="detail.rentContractPendingSign" type="warning" size="small" effect="plain" style="margin-left: 6px">
+                  合同已投产待签章
+                </el-tag>
+              </div>
+              <el-button v-if="canWrite" type="primary" size="small" plain @click="openRightsDlg(detail)">
+                ✏️ 登记 / 更新物权四件套
+              </el-button>
+            </div>
+          </template>
+          <el-row :gutter="10">
+            <el-col :span="6" v-for="ri in (detail.rightsItems || [])" :key="ri.code">
+              <div class="rights-box" :class="{ done: ri.done, warn: !ri.done || !!ri.warning }">
+                <div class="rights-head">
+                  <span class="rights-title">{{ ri.done ? '✅' : '⚠️' }} {{ ri.title }}</span>
+                </div>
+                <div class="rights-detail">{{ ri.detail }}</div>
+                <div v-if="ri.warning" class="rights-warn">{{ ri.warning }}</div>
+              </div>
+            </el-col>
+          </el-row>
+        </el-card>
+
+        <!-- V140: 项目财务一页办结（在抽屉内直接收租核销 / 3%开票 / 合并FIFO / 采购付款 / 13%收票） -->
+        <el-card v-if="canFinance && (detail.rentContractId || detail.purchaseContractId)" shadow="never" class="sec-card">
+          <template #header>
+            <div style="display: flex; justify-content: space-between; align-items: center">
+              <b>⚡ 项目财务一页办结（免跳转多页，同屏完成收款/付款与发票核销）</b>
+              <span class="sub-line">操作完成后自动生成双账凭证并实时刷新本页利润全景</span>
+            </div>
+          </template>
+          <el-row :gutter="12">
+            <el-col :span="detail.purchaseContractId && !isLp ? 12 : 24" v-if="detail.rentContractId">
+              <div class="onepage-box">
+                <div class="onepage-head">
+                  <b>💰 承租客户侧（{{ detail.rentContractNo }}）</b>
+                  <span class="sub-line">
+                    待收 {{ unpaidProjectBills.length }} 期 · 待开3%票 {{ pendingInvoiceBills.length }} 笔
+                  </span>
+                </div>
+                <div class="onepage-actions">
+                  <el-button size="small" type="success" :disabled="!unpaidProjectBills.length" @click="openQuickRentMatch()">
+                    💰 收租核销（含3%开票）
+                  </el-button>
+                  <el-button size="small" type="warning" plain @click="openQuickFifo">
+                    ⚡ 合并/预收多期 FIFO
+                  </el-button>
+                  <el-button size="small" type="primary" plain :disabled="!pendingInvoiceBills.length" @click="openQuickSalesInvoice()">
+                    🧾 补登 3% 销项票
+                  </el-button>
+                </div>
+              </div>
+            </el-col>
+            <el-col :span="detail.rentContractId ? 12 : 24" v-if="detail.purchaseContractId && !isLp">
+              <div class="onepage-box">
+                <div class="onepage-head">
+                  <b>📑 供应商采购侧（{{ detail.purchaseContractNo }}）</b>
+                  <span class="sub-line" v-if="projectPcDetail">
+                    待付 {{ fmtMoney(projectPcDetail.contract.summary.unpaid) }} · 未收13%票 {{ fmtMoney(projectPcDetail.contract.summary.uninvoiced) }}
+                  </span>
+                </div>
+                <div class="onepage-actions">
+                  <el-button
+                    size="small"
+                    type="primary"
+                    :disabled="!projectPcDetail || (projectPcDetail.contract.summary.unpaid ?? 0) <= 0"
+                    @click="openQuickPcPay"
+                  >
+                    💳 登记采购付款
+                  </el-button>
+                  <el-button
+                    size="small"
+                    type="success"
+                    plain
+                    :disabled="!projectPcDetail || (projectPcDetail.contract.summary.uninvoiced ?? 0) <= 0"
+                    @click="openQuickPcInvoice"
+                  >
+                    📑 登记 13% 进项票
+                  </el-button>
+                </div>
+              </div>
+            </el-col>
+          </el-row>
+        </el-card>
+
         <!-- 真实账利润与回本概览（已绑租赁合同时展示） -->
         <el-card v-if="detail.panorama" shadow="never" class="sec-card">
           <template #header>
@@ -815,6 +1294,244 @@ onMounted(async () => {
         </el-card>
       </div>
     </el-drawer>
+
+    <!-- V140: 物权风控四件套登记弹窗 -->
+    <el-dialog v-model="rightsDlg" title="🛡️ 登记 / 更新物权风控四件套" width="660px" destroy-on-close>
+      <el-form :model="rightsForm" label-width="135px" size="small">
+        <el-divider content-position="left">① 正式签章《设备租赁合同》原件 & ② 交付验收铭牌</el-divider>
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="正式签章合同归档">
+              <el-switch v-model="rightsForm.signedContractVerified" active-text="已归档原件" inactive-text="未归档" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="书面签章日期">
+              <el-date-picker v-model="rightsForm.signedContractDate" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="24" v-if="detail?.rentContractPendingSign && rightsForm.signedContractVerified">
+            <el-form-item label="同步解除待签章">
+              <el-checkbox v-model="rightsForm.clearPendingSign">
+                同时将关联租赁合同 {{ detail.rentContractNo }} 从「已投产待签章」转为正常履约计息
+              </el-checkbox>
+            </el-form-item>
+          </el-col>
+          <el-col :span="24">
+            <el-form-item label="验收确认书+铭牌照">
+              <el-switch v-model="rightsForm.deliveryNameplateVerified" active-text="已核对交付验收单与现场铭牌实拍" inactive-text="待补齐" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+
+        <el-divider content-position="left">③ 中登网动产融资统一登记</el-divider>
+        <el-row :gutter="12">
+          <el-col :span="24">
+            <el-form-item label="中登网登记证明编号">
+              <el-input v-model="rightsForm.zhongdengRegNo" placeholder="人民银行征信中心中登网动产融资统一登记编号" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="登记日期">
+              <el-date-picker v-model="rightsForm.zhongdengRegDate" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="登记到期日">
+              <el-date-picker v-model="rightsForm.zhongdengExpireDate" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+
+        <el-divider content-position="left">④ 设备财产保险（到期前 30 天自动企微续保预警）</el-divider>
+        <el-row :gutter="12">
+          <el-col :span="12">
+            <el-form-item label="财产保险单号">
+              <el-input v-model="rightsForm.insurancePolicyNo" placeholder="设备财产一切险/机器损坏险保单号" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="保险保额(元)">
+              <el-input-number v-model="rightsForm.insuranceAmount" :min="0" :precision="2" style="width: 100%" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="第一受益人">
+              <el-input v-model="rightsForm.insuranceBeneficiary" placeholder="广州市曜石智能科技有限公司" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="保险到期日">
+              <el-date-picker v-model="rightsForm.insuranceExpireDate" type="date" value-format="YYYY-MM-DD" style="width: 100%" />
+            </el-form-item>
+          </el-col>
+        </el-row>
+      </el-form>
+      <template #footer>
+        <el-button @click="rightsDlg = false">取消</el-button>
+        <el-button type="primary" :loading="rightsSaving" @click="submitPropertyRights">保存物权四件套</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- V140: 抽屉内快捷收租核销（含同窗 3% 开票） -->
+    <el-dialog v-model="quickRentDlg" title="💰 一页办结 · 收租核销（含同窗 3% 开票）" width="540px" destroy-on-close>
+      <el-form label-width="115px" size="small">
+        <el-form-item label="选择待收期次" required>
+          <el-select v-model="quickRentForm.billId" style="width: 100%" @change="onQuickRentBillChange">
+            <el-option
+              v-for="b in unpaidProjectBills"
+              :key="b.id"
+              :label="`第${b.periodNo}期 (${b.dueDate}) · 应收 ${fmtMoney(b.amount)} · 剩 ${fmtMoney((b.amount || 0) - (b.receivedAmount || 0))}`"
+              :value="b.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="本次实收(元)" required>
+          <el-input-number v-model="quickRentForm.receivedAmount" :min="0.01" :precision="2" style="width: 210px" />
+        </el-form-item>
+        <el-form-item label="银行流水号">
+          <el-input v-model="quickRentForm.bankSerial" placeholder="流水号或下方回单图片二选一" />
+        </el-form-item>
+        <el-form-item label="收款回单图片">
+          <ProofUploader v-model="quickRentForm.proofFileIds" recognize-kind="receipt" />
+        </el-form-item>
+        <el-divider content-position="left" style="margin: 10px 0">同窗顺手登记 3% 销项票（可选）</el-divider>
+        <el-form-item label="3% 销项发票号">
+          <el-input v-model="quickRentForm.invoiceNo" placeholder="留空则核销后进入待开票队列" />
+        </el-form-item>
+        <el-form-item v-if="quickRentForm.invoiceNo.trim()" label="开票日期">
+          <el-date-picker v-model="quickRentForm.invoiceDate" type="date" value-format="YYYY-MM-DD" style="width: 180px" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="quickRentDlg = false">取消</el-button>
+        <el-button type="primary" :loading="quickRentSaving" @click="submitQuickRentMatch">确认核销过账</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- V140: 抽屉内快捷合并/预收多期 FIFO -->
+    <el-dialog v-model="quickFifoDlg" title="⚡ 一页办结 · 合并打款 / 预收多期 FIFO 核销" width="540px" destroy-on-close>
+      <el-form label-width="120px" size="small">
+        <el-form-item label="承租客户"><b>{{ detail?.customerName }}</b>（自动覆盖该客户全部生效合同按到期日 FIFO 拆单）</el-form-item>
+        <el-form-item label="合并实收(元)" required>
+          <el-input-number v-model="quickFifoForm.receivedAmount" :min="0.01" :precision="2" style="width: 210px" />
+        </el-form-item>
+        <el-form-item label="银行流水号">
+          <el-input v-model="quickFifoForm.bankSerial" placeholder="流水号或下方回单图片二选一" />
+        </el-form-item>
+        <el-form-item label="收款回单图片">
+          <ProofUploader v-model="quickFifoForm.proofFileIds" recognize-kind="receipt" />
+        </el-form-item>
+        <el-form-item label="预收穿透未生单">
+          <el-switch v-model="quickFifoForm.includeUnbilledSchedules" active-text="余款自动生成后续期次收租单并核销" />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="quickFifoForm.remark" placeholder="如：合并缴纳多期租金" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="quickFifoDlg = false">取消</el-button>
+        <el-button type="primary" :loading="quickFifoSaving" @click="submitQuickFifo">确认 FIFO 拆单核销</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- V140: 抽屉内快捷补登 3% 销项票 -->
+    <el-dialog v-model="quickSalesInvDlg" title="🧾 一页办结 · 补登 3% 销项专票" width="500px" destroy-on-close>
+      <el-form label-width="110px" size="small">
+        <el-form-item label="选择收租单" required>
+          <el-select v-model="quickSalesInvForm.billId" style="width: 100%" @change="onQuickSalesInvBillChange">
+            <el-option
+              v-for="b in pendingInvoiceBills"
+              :key="b.id"
+              :label="`${b.billNo} · 第${b.periodNo}期 · 已收 ${fmtMoney(b.receivedAmount)}`"
+              :value="b.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="发票号码" required>
+          <el-input v-model="quickSalesInvForm.invoiceNo" placeholder="20位电子专票号码" />
+        </el-form-item>
+        <el-form-item label="开票日期">
+          <el-date-picker v-model="quickSalesInvForm.invoiceDate" type="date" value-format="YYYY-MM-DD" style="width: 180px" />
+        </el-form-item>
+        <el-form-item label="开票金额(元)">
+          <el-input-number v-model="quickSalesInvForm.invoiceAmount" :min="0.01" :precision="2" style="width: 180px" />
+        </el-form-item>
+        <el-form-item label="税率(%)">
+          <el-input-number v-model="quickSalesInvForm.invoiceTaxPct" :min="0" :max="100" :precision="2" style="width: 140px" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="quickSalesInvDlg = false">取消</el-button>
+        <el-button type="primary" :loading="quickSalesInvSaving" @click="submitQuickSalesInvoice">确认登记</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- V140: 抽屉内快捷登记采购付款 -->
+    <el-dialog v-model="quickPcPayDlg" title="💳 一页办结 · 登记供应商采购付款" width="540px" destroy-on-close>
+      <el-form label-width="115px" size="small">
+        <el-form-item label="付款节点">
+          <el-select v-model="quickPcPayForm.termId" clearable placeholder="留空按节点顺序自动分摊" style="width: 100%" @change="onQuickPcTermChange">
+            <el-option
+              v-for="t in unpaidPcTerms"
+              :key="t.id"
+              :label="`${t.stageName}（到期 ${t.dueDate || '未定'}）· 待付 ${fmtMoney(t.unpaid)}`"
+              :value="t.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="本次实付(元)" required>
+          <el-input-number v-model="quickPcPayForm.amount" :min="0.01" :precision="2" style="width: 210px" />
+        </el-form-item>
+        <el-form-item label="付款日期" required>
+          <el-date-picker v-model="quickPcPayForm.paidDate" type="date" value-format="YYYY-MM-DD" style="width: 180px" />
+        </el-form-item>
+        <el-form-item label="银行流水号">
+          <el-input v-model="quickPcPayForm.bankSerial" placeholder="流水号或下方付款回单二选一" />
+        </el-form-item>
+        <el-form-item label="付款回单图片">
+          <ProofUploader v-model="quickPcPayForm.proofFileIds" recognize-kind="receipt" />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="quickPcPayForm.remark" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="quickPcPayDlg = false">取消</el-button>
+        <el-button type="primary" :loading="quickPcPaySaving" @click="submitQuickPcPay">确认登记付款</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- V140: 抽屉内快捷登记 13% 采购进项票 -->
+    <el-dialog v-model="quickPcInvDlg" title="📑 一页办结 · 登记 13% 采购进项专票" width="500px" destroy-on-close>
+      <el-form label-width="110px" size="small">
+        <el-form-item label="发票号码" required>
+          <el-input v-model="quickPcInvForm.invoiceNo" placeholder="供应商开具的 13% 增值税专票号码" />
+        </el-form-item>
+        <el-form-item label="票种">
+          <el-radio-group v-model="quickPcInvForm.invoiceType">
+            <el-radio-button value="专票">13% 专票</el-radio-button>
+            <el-radio-button value="普票">普票</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="开票日期" required>
+          <el-date-picker v-model="quickPcInvForm.issueDate" type="date" value-format="YYYY-MM-DD" style="width: 180px" />
+        </el-form-item>
+        <el-form-item label="价税合计(元)" required>
+          <el-input-number v-model="quickPcInvForm.totalAmount" :min="0.01" :precision="2" style="width: 200px" />
+        </el-form-item>
+        <el-form-item label="税率(%)">
+          <el-input-number v-model="quickPcInvForm.taxRatePct" :min="0" :max="100" :precision="2" style="width: 140px" />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="quickPcInvForm.remark" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="quickPcInvDlg = false">取消</el-button>
+        <el-button type="primary" :loading="quickPcInvSaving" @click="submitQuickPcInvoice">确认登记进项票</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -837,4 +1554,13 @@ onMounted(async () => {
   border: 1px dashed #93c5fd; border-radius: 6px; cursor: pointer; font-size: 12px;
 }
 .upload-btn:hover { background: #dbeafe; }
+.rights-box { border: 1px solid #e5e7eb; border-radius: 6px; padding: 10px 12px; background: #f8fafc; min-height: 92px; }
+.rights-box.done { border-color: #bbf7d0; background: #f0fdf4; }
+.rights-box.warn { border-color: #fde68a; background: #fffbeb; }
+.rights-head { font-weight: 600; font-size: 13px; color: #111827; margin-bottom: 4px; }
+.rights-detail { font-size: 12px; color: #374151; line-height: 1.5; }
+.rights-warn { font-size: 11.5px; color: #b45309; margin-top: 4px; line-height: 1.4; }
+.onepage-box { border: 1px solid #e5e7eb; border-radius: 6px; padding: 10px 12px; background: #f8fafc; }
+.onepage-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 13px; }
+.onepage-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 </style>

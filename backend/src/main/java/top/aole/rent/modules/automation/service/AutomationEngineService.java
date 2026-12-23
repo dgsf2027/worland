@@ -274,6 +274,9 @@ public class AutomationEngineService {
                 case "monthly_distribution_auto_push":
                     res = executeMonthlyDistributionAutoPush(rule);
                     break;
+                case "property_rights_and_insurance_scan":
+                    res = executePropertyRightsAndInsuranceScan(rule);
+                    break;
                 default:
                     res = new AutomationDtos.RunResult();
                     res.setRuleKey(ruleKey);
@@ -340,7 +343,31 @@ public class AutomationEngineService {
         WorkbenchWaterlineDtos.CashWaterline wl = waterlineService.cashWaterline(6, null);
         long activeProjects = projectMapper.selectCount(new LambdaQueryWrapper<Project>()
                 .eq(Project::getIsDeleted, 0)
-                .ne(Project::getStage, "留购结项"));
+                .ne(Project::getStage, "留购结项")
+                .ne(Project::getStage, "已结项"));
+
+        // V140: 晨报嵌入物权风控四件套完备度与 30 天内保单/中登网续期摘要
+        List<Project> activeProjectList = projectMapper.selectList(new LambdaQueryWrapper<Project>()
+                .eq(Project::getIsDeleted, 0)
+                .ne(Project::getStage, "留购结项")
+                .ne(Project::getStage, "已结项"));
+        int rightsFullCnt = 0;
+        int rightsIncompleteCnt = 0;
+        int policySoonCnt = 0;
+        for (Project p : activeProjectList) {
+            Contract rc = p.getRentContractId() == null ? null : contractMapper.selectById(p.getRentContractId());
+            List<top.aole.rent.modules.project.dto.ProjectDtos.RightsItem> rItems =
+                    top.aole.rent.modules.project.service.ProjectService.evaluatePropertyRights(p, rc);
+            long doneCnt = rItems.stream().filter(top.aole.rent.modules.project.dto.ProjectDtos.RightsItem::isDone).count();
+            if (doneCnt == 4) rightsFullCnt++;
+            else rightsIncompleteCnt++;
+            if (p.getInsuranceExpireDate() != null && !p.getInsuranceExpireDate().isAfter(today.plusDays(30))) {
+                policySoonCnt++;
+            }
+            if (p.getZhongdengExpireDate() != null && !p.getZhongdengExpireDate().isAfter(today.plusDays(30))) {
+                policySoonCnt++;
+            }
+        }
 
         StringBuilder md = new StringBuilder();
         md.append("日期：").append(today).append("\n");
@@ -352,7 +379,15 @@ public class AutomationEngineService {
         md.append("- 当前银行余额：¥").append(fmt(wl.getSavedCashBalance()))
                 .append("，未来6月最低水位：**¥").append(fmt(wl.getMinBalance())).append("**")
                 .append(wl.getMinBalanceMonth() != null ? "（" + wl.getMinBalanceMonth() + "）" : "").append("\n");
-        md.append("- 在管租赁项目：**").append(activeProjects).append(" 个**");
+        md.append("- 在管租赁项目：**").append(activeProjects).append(" 个**")
+                .append("（物权四件套齐备 ").append(rightsFullCnt).append("/").append(activeProjectList.size());
+        if (rightsIncompleteCnt > 0) {
+            md.append("，待补 ").append(rightsIncompleteCnt).append(" 个");
+        }
+        if (policySoonCnt > 0) {
+            md.append("，30天内保单/中登到期 ").append(policySoonCnt).append(" 项");
+        }
+        md.append("）");
         if (operatingExpenseService != null) {
             ExpenseDtos.SummaryResp exp = operatingExpenseService.summary(today.toString().substring(0, 7));
             ExpenseDtos.AnnualMatrixResp yMat = operatingExpenseService.annualMatrix(today.getYear(), null);
@@ -383,6 +418,7 @@ public class AutomationEngineService {
             }
         }
         md.append("\n\n👉 ").append(sysLink("打开经营驾驶舱", "/workbench"))
+                .append(" ｜ ").append(sysLink("项目物权风控", "/project"))
                 .append(" ｜ ").append(sysLink("银行双向对账", "/automation?tab=bank"))
                 .append(" ｜ ").append(sysLink("月度报表", "/monthly"));
 
@@ -1128,6 +1164,92 @@ public class AutomationEngineService {
         res.setAffectedCount(distributable.signum() > 0 ? 1 : 0);
         res.setPushedCount(pushed);
         res.setSummary("分红期 " + lastPeriod + "：" + note + "，已推 " + pushed + " 个通道");
+        res.setPreviewText(md.toString());
+        return res;
+    }
+
+    // ============ 15. 物权风控四件套与设备财产险到期巡检 (V140) ============
+
+    private AutomationDtos.RunResult executePropertyRightsAndInsuranceScan(AutomationRule rule) {
+        LocalDate today = LocalDate.now();
+        int lead = rule.getLeadDays() != null && rule.getLeadDays() > 0 ? rule.getLeadDays() : 30;
+        LocalDate horizon = today.plusDays(lead);
+
+        List<Project> projects = projectMapper.selectList(new LambdaQueryWrapper<Project>()
+                .eq(Project::getIsDeleted, 0)
+                .ne(Project::getStage, "已结项")
+                .ne(Project::getStage, "留购结项")
+                .orderByAsc(Project::getId));
+
+        int incompleteProjects = 0;
+        int expiryAlerts = 0;
+        StringBuilder md = new StringBuilder();
+        md.append("巡检日期：").append(today).append("（扫描在管项目 **").append(projects.size()).append(" 个**，续期预警窗口 ").append(lead).append(" 天）\n");
+
+        for (Project p : projects) {
+            Contract rc = p.getRentContractId() == null ? null : contractMapper.selectById(p.getRentContractId());
+            List<top.aole.rent.modules.project.dto.ProjectDtos.RightsItem> items =
+                    top.aole.rent.modules.project.service.ProjectService.evaluatePropertyRights(p, rc);
+            List<String> missing = new ArrayList<>();
+            List<String> warnings = new ArrayList<>();
+            for (top.aole.rent.modules.project.dto.ProjectDtos.RightsItem it : items) {
+                if (!it.isDone()) missing.add(it.getTitle());
+                if (it.getWarning() != null && !it.getWarning().isEmpty()) {
+                    warnings.add(it.getTitle() + "：" + it.getWarning());
+                }
+            }
+            if (!missing.isEmpty()) {
+                incompleteProjects++;
+            }
+            if (p.getInsuranceExpireDate() != null && !p.getInsuranceExpireDate().isAfter(horizon)) {
+                long daysLeft = ChronoUnit.DAYS.between(today, p.getInsuranceExpireDate());
+                String title = "【设备险续保预警】项目「" + p.getName() + "」保单 "
+                        + (p.getInsurancePolicyNo() != null ? p.getInsurancePolicyNo() : "")
+                        + (daysLeft < 0 ? " 已脱保 " + Math.abs(daysLeft) + " 天" : " 将于 " + p.getInsuranceExpireDate() + " 到期（剩 " + daysLeft + " 天）");
+                taskService.systemDispatch("设备险续保提醒", title, "业务", "project_insurance",
+                        p.getId(), p.getInsuranceExpireDate(), daysLeft <= 7 ? "高" : "中");
+                expiryAlerts++;
+            }
+            if (p.getZhongdengExpireDate() != null && !p.getZhongdengExpireDate().isAfter(horizon)) {
+                long daysLeft = ChronoUnit.DAYS.between(today, p.getZhongdengExpireDate());
+                String title = "【中登网展期预警】项目「" + p.getName() + "」登记号 "
+                        + (p.getZhongdengRegNo() != null ? p.getZhongdengRegNo() : "")
+                        + (daysLeft < 0 ? " 已过期 " + Math.abs(daysLeft) + " 天" : " 将于 " + p.getZhongdengExpireDate() + " 到期（剩 " + daysLeft + " 天）");
+                taskService.systemDispatch("中登网展期提醒", title, "业务", "project_zhongdeng",
+                        p.getId(), p.getZhongdengExpireDate(), daysLeft <= 7 ? "高" : "中");
+                expiryAlerts++;
+            }
+            if (!missing.isEmpty() || !warnings.isEmpty()) {
+                int score = 4 - missing.size();
+                md.append("- **").append(p.getProjectNo()).append(" · ").append(p.getName()).append("**（物权 ")
+                        .append(score).append("/4）");
+                if (!missing.isEmpty()) {
+                    md.append("：缺失 ").append(String.join("、", missing));
+                }
+                if (!warnings.isEmpty()) {
+                    md.append("；提示：").append(String.join("；", warnings));
+                }
+                md.append("\n");
+            }
+        }
+
+        if (incompleteProjects == 0 && expiryAlerts == 0) {
+            md.append("- ✅ 全部在管项目物权四件套均已齐备，且未来 ").append(lead).append(" 天内无保单或中登网到期风险。\n");
+        }
+        md.append("\n👉 ").append(sysLink("前往项目中心补齐物权四件套", "/project"));
+
+        int totalHits = incompleteProjects + expiryAlerts;
+        int pushed = totalHits > 0
+                ? webhookNotifyService.pushToRole(rule.getTargetRole(),
+                "物权风控四件套与保单续期巡检（待补 " + incompleteProjects + " 项 / 续期预警 " + expiryAlerts + " 项）",
+                md.toString())
+                : 0;
+        AutomationDtos.RunResult res = new AutomationDtos.RunResult();
+        res.setStatus("SUCCESS");
+        res.setAffectedCount(totalHits);
+        res.setPushedCount(pushed);
+        res.setSummary("巡检 " + projects.size() + " 个在管项目：物权待补 " + incompleteProjects
+                + " 个，保单/中登网续期预警 " + expiryAlerts + " 项，已推 " + pushed + " 个通道");
         res.setPreviewText(md.toString());
         return res;
     }

@@ -65,6 +65,13 @@ public class RentBillController {
         return R.ok(rentBillService.batchMatch(req.getIds(), req.getProofFileIds(), req.getBankSerial()));
     }
 
+    @ApiOperation("同客户多合同合并打款 FIFO 自动拆单 + 预收未生单期次一键核销（V140）")
+    @RequireRole(value = {"财务", "老板"}, action = "客户合并打款FIFO核销", targetType = "rent_bill")
+    @PostMapping("/bills/customer-fifo-match")
+    public R<BillDtos.CustomerFifoMatchResult> customerFifoMatch(@RequestBody BillDtos.CustomerFifoMatchRequest req) {
+        return R.ok(rentBillService.customerFifoMatch(req));
+    }
+
     @ApiOperation("红冲(敏感·财务+老板·P0-F 原子+幂等+锁账守卫·返回影响清单)")
     @RequireRole(value = {"财务", "老板"}, action = "收租红冲", targetType = "rent_bill")
     @PostMapping("/bills/{id}/reverse")

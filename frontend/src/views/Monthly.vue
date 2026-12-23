@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   fetchMonthlyPackage, fetchMonthlyAnalysis, fetchMonthlyCalendar,
   generateMonthlyReport, fetchLlmCall, downloadMonthly,
   type MonthlyPackage, type AnalysisReport, type CalendarBoard, type LlmCallLog,
 } from '@/api/monthly'
+import { backfillDepreciation } from '@/api/voucher'
 
 function money(v?: number | null) {
   if (v === null || v === undefined) return '—'
@@ -49,6 +50,29 @@ async function persist() {
   calendar.value = await fetchMonthlyCalendar(period.value)
 }
 
+const canFinance = ['财务', '老板'].includes(localStorage.getItem('rent_user_role') || '')
+const deprBackfilling = ref(false)
+async function doBackfillDepr() {
+  const target = period.value || undefined
+  await ElMessageBox.confirm(
+    `一键扫描并补提截至 ${target || '本月'} 的所有历史漏提资产折旧（仅记经营账 ops，已计提月份自动跳过）？`,
+    '一键补提历史折旧',
+    { type: 'warning', confirmButtonText: '确认补提' },
+  )
+  deprBackfilling.value = true
+  try {
+    const r = await backfillDepreciation(target)
+    if (r.totalLinesGenerated === 0) {
+      ElMessage.info(`截至 ${r.upToPeriod} 所有在役资产折旧均已计提完毕，无需补提`)
+    } else {
+      ElMessage.success(`已补提 ${r.totalLinesGenerated} 期折旧，合计 ${money(r.totalDepr)}（凭证 ${r.totalVouchersPosted} 张）`)
+      await loadAll()
+    }
+  } finally {
+    deprBackfilling.value = false
+  }
+}
+
 const llmDialog = ref(false)
 const llm = ref<LlmCallLog | null>(null)
 async function openLlm() {
@@ -73,6 +97,7 @@ onMounted(loadAll)
           <el-tag v-if="pkg?.locked" type="info" style="margin-left: 8px">经营账已锁账</el-tag>
         </div>
         <div class="actions">
+          <el-button v-if="canFinance" size="small" type="warning" plain :loading="deprBackfilling" @click="doBackfillDepr">⚙️ 一键补提历史折旧</el-button>
           <el-button size="small" @click="persist">归档本月快照</el-button>
           <el-button size="small" type="success" @click="downloadMonthly(period, 'xlsx')">⬇ 导出月报 Excel</el-button>
           <el-button size="small" type="primary" @click="downloadMonthly(period, 'docx')">⬇ 导出经营分析 Word</el-button>

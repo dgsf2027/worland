@@ -71,6 +71,32 @@ public final class ProjectDtos {
     }
 
     @Data
+    public static class PropertyRightsRequest {
+        private Boolean signedContractVerified;
+        private LocalDate signedContractDate;
+        private Boolean deliveryNameplateVerified;
+        private String zhongdengRegNo;
+        private LocalDate zhongdengRegDate;
+        private LocalDate zhongdengExpireDate;
+        private String insurancePolicyNo;
+        private BigDecimal insuranceAmount;
+        private String insuranceBeneficiary;
+        private LocalDate insuranceExpireDate;
+        /** 可选：签章原件归档时，是否同步将关联租赁合同从「已投产待签章」解除为正常履约 */
+        private Boolean clearPendingSign;
+    }
+
+    @Data
+    public static class RightsItem {
+        private String code;
+        private String title;
+        private boolean done;
+        private String detail;
+        private String warning;
+        private LocalDate expireDate;
+    }
+
+    @Data
     public static class StepInfo {
         private int stepNo;
         private String key;
@@ -112,6 +138,12 @@ public final class ProjectDtos {
         private BigDecimal expectedGrossProfit;
         private BigDecimal paybackProgress;
         private Integer paybackPeriodNo;
+        /** 物权风控四件套完备度（0~4 · V140） */
+        private int rightsScore;
+        private boolean rightsComplete;
+        private List<String> missingRights = new ArrayList<>();
+        private LocalDate zhongdengExpireDate;
+        private LocalDate insuranceExpireDate;
         private List<StepInfo> steps = new ArrayList<>();
     }
 
@@ -158,6 +190,22 @@ public final class ProjectDtos {
         private BigDecimal quoteMonthRent;
         private BigDecimal quoteBuyoutPrice;
         private String remark;
+        /** 物权风控四件套（V140） */
+        private boolean signedContractVerified;
+        private LocalDate signedContractDate;
+        private boolean deliveryNameplateVerified;
+        private String zhongdengRegNo;
+        private LocalDate zhongdengRegDate;
+        private LocalDate zhongdengExpireDate;
+        private String insurancePolicyNo;
+        private BigDecimal insuranceAmount;
+        private String insuranceBeneficiary;
+        private LocalDate insuranceExpireDate;
+        private int rightsScore;
+        private boolean rightsComplete;
+        private List<String> missingRights = new ArrayList<>();
+        private List<RightsItem> rightsItems = new ArrayList<>();
+        private Boolean rentContractPendingSign;
         private boolean costVisible;
         private List<StepInfo> steps = new ArrayList<>();
         /** 嵌入实时项目真实利润全景（已绑定租赁合同时返回） */
