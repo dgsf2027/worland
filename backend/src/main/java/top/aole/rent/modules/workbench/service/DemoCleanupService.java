@@ -124,10 +124,10 @@ public class DemoCleanupService {
         WorkbenchWaterlineDtos.DemoCleanupResult res = new WorkbenchWaterlineDtos.DemoCleanupResult();
         int cleaned = 0;
 
-        // 1. 凭证逻辑作废/删除
+        // 1. 凭证逻辑作废/删除（全局 logic-delete-field 下必须调 deleteById 才能落库 is_deleted=1）
         for (Voucher v : s.vouchers) {
             v.setIsDeleted(1);
-            voucherMapper.updateById(v);
+            voucherMapper.deleteById(v.getId());
             cleaned++;
         }
         if (!s.vouchers.isEmpty()) res.getDetails().add("清理演练凭证 " + s.vouchers.size() + " 张");
@@ -135,7 +135,7 @@ public class DemoCleanupService {
         // 2. 银行流水
         for (BankStatement st : s.statements) {
             st.setIsDeleted(1);
-            bankStatementMapper.updateById(st);
+            bankStatementMapper.deleteById(st.getId());
             cleaned++;
         }
         if (!s.statements.isEmpty()) res.getDetails().add("清理演练银行流水 " + s.statements.size() + " 条");
@@ -145,7 +145,7 @@ public class DemoCleanupService {
         for (RentBill b : s.bills) {
             billIds.add(b.getId());
             b.setIsDeleted(1);
-            rentBillMapper.updateById(b);
+            rentBillMapper.deleteById(b.getId());
             cleaned++;
         }
         if (!billIds.isEmpty()) {
@@ -154,7 +154,7 @@ public class DemoCleanupService {
                     .eq(OverdueCase::getIsDeleted, 0));
             for (OverdueCase oc : ocs) {
                 oc.setIsDeleted(1);
-                overdueCaseMapper.updateById(oc);
+                overdueCaseMapper.deleteById(oc.getId());
             }
             res.getDetails().add("清理演练收租单 " + s.bills.size() + " 笔（含关联逾期案 " + ocs.size() + " 件）");
         }
@@ -179,7 +179,7 @@ public class DemoCleanupService {
         // 5. 项目
         for (Project prj : s.projects) {
             prj.setIsDeleted(1);
-            projectMapper.updateById(prj);
+            projectMapper.deleteById(prj.getId());
             cleaned++;
         }
         if (!s.projects.isEmpty()) res.getDetails().add("清理演练项目 " + s.projects.size() + " 个");
@@ -189,7 +189,7 @@ public class DemoCleanupService {
         for (Contract c : s.contracts) {
             ctIds.add(c.getId());
             c.setIsDeleted(1);
-            contractMapper.updateById(c);
+            contractMapper.deleteById(c.getId());
             cleaned++;
         }
         if (!ctIds.isEmpty()) {
@@ -204,7 +204,7 @@ public class DemoCleanupService {
         // 7. 演练资产
         for (Asset a : s.assets) {
             a.setIsDeleted(1);
-            assetMapper.updateById(a);
+            assetMapper.deleteById(a.getId());
             cleaned++;
         }
         if (!s.assets.isEmpty()) res.getDetails().add("清理演练设备资产 " + s.assets.size() + " 台/套");
@@ -212,14 +212,14 @@ public class DemoCleanupService {
         // 8. 演练客户与供应商（绝不涉及真实客户与供应商）
         for (Customer c : s.customers) {
             c.setIsDeleted(1);
-            customerMapper.updateById(c);
+            customerMapper.deleteById(c.getId());
             cleaned++;
         }
         if (!s.customers.isEmpty()) res.getDetails().add("清理演练客户 " + s.customers.size() + " 家");
 
         for (Supplier sp : s.suppliers) {
             sp.setIsDeleted(1);
-            supplierMapper.updateById(sp);
+            supplierMapper.deleteById(sp.getId());
             cleaned++;
         }
         if (!s.suppliers.isEmpty()) res.getDetails().add("清理演练供应商 " + s.suppliers.size() + " 家");

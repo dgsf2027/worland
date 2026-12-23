@@ -319,9 +319,10 @@ public class OperatingExpenseService {
         if ("已入账".equals(ex.getStatus()) || "已结清".equals(ex.getStatus())) {
             voucherService.reverseBySource("operating_expense", ex.getId(), "删除费用单自动红冲");
             ex.setStatus("已作废");
+            expenseMapper.updateById(ex);
         }
         ex.setIsDeleted(1);
-        expenseMapper.updateById(ex);
+        expenseMapper.deleteById(ex.getId());
         auditLogService.record("删除运营费用", "operating_expense", ex.getId(), AuditLogService.EXECUTED,
                 "删除费用单 " + ex.getExpenseNo() + "（" + ex.getPeriod() + " " + ex.getCategory() + " ¥" + ex.getAmount() + "）");
     }
@@ -394,9 +395,10 @@ public class OperatingExpenseService {
             if ("已入账".equals(old.getStatus()) || "已结清".equals(old.getStatus())) {
                 voucherService.reverseBySource("operating_expense", old.getId(), reason);
                 old.setStatus("已作废");
+                expenseMapper.updateById(old);
             }
             old.setIsDeleted(1);
-            expenseMapper.updateById(old);
+            expenseMapper.deleteById(old.getId());
         }
     }
 
